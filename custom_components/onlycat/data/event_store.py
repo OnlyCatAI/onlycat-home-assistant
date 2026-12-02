@@ -25,6 +25,7 @@ class EventStore:
         self._pet_update_listeners: dict[str, list[Callable]] = {}
         self._current_events: dict[str, Event] = {}
         self._current_summaries: dict[str, EventSummary] = {}
+        self._applied_summaries: dict[str, int] = {}
         self._current_images: dict[str, tuple[int, bytes | None]] = {}
         self._pets: dict[str, Pet] = {}
         self._api_client: OnlyCatApiClient = api_client
@@ -34,9 +35,9 @@ class EventStore:
         device_id: str,
         event_id: int,
         subscribe: bool = True,  # noqa: FBT001,FBT002
-    ) -> None:
+    ) -> Any:
         """Send getEvent message to get latest full event."""
-        await self._api_client.send_message(
+        return await self._api_client.send_message(
             "getEvent",
             {
                 "deviceId": device_id,
@@ -94,7 +95,7 @@ class EventStore:
             self._current_events[event.device_id] = event
         else:
             self._current_events[event.device_id].update_from(event)
-        for rfid_code in event.rfid_codes:
+        for rfid_code in event.rfid_codes or []:
             pet = self.get_pet_by_rfid(rfid_code)
             if (
                 pet
@@ -104,20 +105,27 @@ class EventStore:
                 pet.last_seen = event.timestamp
                 pet.last_seen_event = event
                 await self.run_pet_listeners(pet.rfid_code)
+        if await self._apply_summary_if_final(event.device_id):
+            await self.run_summary_listeners(event.device_id)
         await self.run_event_listeners(event.device_id)
 
-    async def on_get_event_summary(self, data: dict) -> None:
-        """Handle replies from getEventSummary messages."""
-        summary = EventSummary.from_api_response(data)
-        if not summary:
-            return
+    async def _apply_summary_if_final(self, device_id: str) -> bool:
+        """
+        Apply the current summary to the pets once it is final.
+
+        Returns whether the summary was applied by this call, so callers can
+        notify listeners. Applying is idempotent per event id.
+        """
+        summary = self._current_summaries.get(device_id)
+        if summary is None:
+            return False
+        event = self._current_events.get(device_id)
+        summary.is_final = summary.is_final_for(event)
         if (
-            summary.device_id not in self._current_summaries
-            or self._current_summaries[summary.device_id].event_id != summary.event_id
+            not summary.is_final
+            or self._applied_summaries.get(device_id) == summary.event_id
         ):
-            self._current_summaries[summary.device_id] = summary
-        else:
-            self._current_summaries[summary.device_id].update_from(summary)
+            return False
         changed_pets = set()
         for subevent in summary.subevents:
             if subevent.rfid_code:
@@ -130,8 +138,31 @@ class EventStore:
                     pet.last_seen = pet.last_seen_event.timestamp
                 pet.update_from_subevent(subevent)
                 changed_pets.add(pet.rfid_code)
+        self._applied_summaries[device_id] = summary.event_id
         for rfid_code in changed_pets:
             await self.run_pet_listeners(rfid_code)
+        return True
+
+    async def on_get_event_summary(self, data: dict) -> None:
+        """Handle replies from getEventSummary messages."""
+        summary = EventSummary.from_api_response(data)
+        if not summary:
+            return
+        current = self._current_summaries.get(summary.device_id)
+        if current is not None and summary.event_id < current.event_id:
+            _LOGGER.debug(
+                "Ignoring stale summary %s for device %s (current %s)",
+                summary.event_id,
+                summary.device_id,
+                current.event_id,
+            )
+            return
+        if current is None or current.event_id != summary.event_id:
+            self._current_summaries[summary.device_id] = summary
+        else:
+            current.update_from(summary)
+            summary = current
+        await self._apply_summary_if_final(summary.device_id)
         await self.run_summary_listeners(summary.device_id)
 
     async def on_event_summary_update(self, data: dict) -> None:
@@ -140,6 +171,10 @@ class EventStore:
             _LOGGER.warning("Received event summary update with no body: %s", data)
             return
         await self.on_get_event_summary(data["body"])
+
+    def get_current_event(self, device_id: str) -> Event | None:
+        """Return the current event for a device, if one has been received."""
+        return self._current_events.get(device_id)
 
     async def run_event_listeners(self, device_id: str) -> None:
         """Call all listeners for a given device."""

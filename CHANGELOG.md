@@ -3,6 +3,14 @@
 ## v2.1.0
 ### Breaking changes
 - Pet tracker entity IDs change from `device_tracker.<rfid>_tracker` to `device_tracker.onlycat_<rfid>`, as IDs starting with a number cause problems. Existing trackers are renamed automatically and keep their settings and history. Automations, scripts and dashboards using the old IDs must be updated. Entity IDs you changed yourself are not touched.
+### Changes
+- Add a "Last flap event" sensor per flap that reports the same summary keys as the OnlyCat app: `transit`, `breach`, `peek` and `deny`, each `inward` or `outward`.
+- Add a "Last visitor" sensor that names the cat of the latest event, or a localised "Unknown cat" when the flap did not recognise it.
+- Unknown visitors (subevents without an `rfidCode`) are no longer dropped and appear on both new sensors.
+- Peek and deny no longer move the pet tracker: looking in while outside or out while inside keeps the cat where it was. Breach now moves the cat like a transit instead of being treated as a peek.
+- Pet locations follow `getRfidLastSeenByDevice`, so manual corrections made in the OnlyCat app are applied. They are refreshed on every poll and on reconnect.
+- The flap event sensor exposes `summaryKey` and `unknownCat`; pet trackers expose `location_source`, `last_action`, `last_direction` and `last_event_id`.
+- Apply event summaries only once every frame is processed, ignore stale summaries, and load the latest summary on startup.
 
 ## v2.0.10
 ### Changes

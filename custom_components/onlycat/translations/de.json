@@ -47,6 +47,29 @@
                 "name": "Menschliche Bewegung"
             }
         },
+        "sensor": {
+            "onlycat_last_event_sensor": {
+                "name": "Letztes Klappenereignis",
+                "state": {
+                    "transit_inward": "Kam herein",
+                    "transit_outward": "Ging hinaus",
+                    "breach_inward": "Drückte sich herein",
+                    "breach_outward": "Drückte sich hinaus",
+                    "peek_inward": "Schaut herein, blieb draußen",
+                    "peek_outward": "Schaut hinaus, blieb drinnen",
+                    "deny_inward": "Beim Hereinkommen abgewiesen",
+                    "deny_outward": "Beim Hinausgehen abgewiesen",
+                    "unknown": "Unbekannt"
+                }
+            },
+            "onlycat_last_visitor_sensor": {
+                "name": "Letzter Besucher",
+                "state": {
+                    "unknown_cat": "Unbekannte Katze",
+                    "human": "Mensch"
+                }
+            }
+        },
         "device_tracker": {
             "onlycat_pet_tracker": {
                 "name": "{pet_name}s Anwesenheit"

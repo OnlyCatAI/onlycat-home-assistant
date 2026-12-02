@@ -51,11 +51,42 @@ class OnlyCatDataUpdateCoordinator(DataUpdateCoordinator):
                 {"deviceTransitPolicyId": policy["deviceTransitPolicyId"]},
             )
 
+    async def fetch_pet_locations(self, device: Device) -> None:
+        """
+        Fetch the last seen location of every pet for a device.
+
+        The OnlyCat app applies manual location corrections server side; those
+        are only exposed through ``getRfidLastSeenByDevice``, never pushed, so
+        they need to be polled.
+        """
+        runtime_data = self.config_entry.runtime_data
+        if not runtime_data.client:
+            return
+        last_seens = await runtime_data.client.send_message(
+            "getRfidLastSeenByDevice", {"deviceId": device.device_id}
+        )
+        if not last_seens:
+            return
+        changed = set()
+        for last_seen in last_seens:
+            rfid_code = last_seen.get("rfidCode")
+            if not rfid_code:
+                continue
+            pet = runtime_data.event_store.get_pet_by_rfid(rfid_code)
+            pet.update_from_last_seen(last_seen)
+            changed.add(rfid_code)
+        for rfid_code in changed:
+            await runtime_data.event_store.run_pet_listeners(rfid_code)
+
     async def _async_update_data(self) -> dict:
         """Fetch data."""
         _LOGGER.debug("Updating OnlyCat coordinator data")
         data = {}
         for device in self.config_entry.runtime_data.devices:
+            try:
+                await self.fetch_pet_locations(device)
+            except TimeoutError:
+                _LOGGER.exception("Error fetching OnlyCat pet locations")
             await self.fetch_device_transit_policies(device)
             data[device.device_id] = {}
             try:

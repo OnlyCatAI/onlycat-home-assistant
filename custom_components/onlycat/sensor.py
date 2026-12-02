@@ -16,6 +16,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
+from .sensor_last_event import OnlyCatLastEventSensor, OnlyCatLastVisitorSensor
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -46,6 +47,18 @@ async def async_setup_entry(
         for device in entry.runtime_data.devices
         for policy_id, policy in (device.device_transit_policies or {}).items()
     ]
+    entities.extend(
+        OnlyCatLastEventSensor(
+            device=device, event_store=entry.runtime_data.event_store
+        )
+        for device in entry.runtime_data.devices
+    )
+    entities.extend(
+        OnlyCatLastVisitorSensor(
+            device=device, event_store=entry.runtime_data.event_store
+        )
+        for device in entry.runtime_data.devices
+    )
     async_add_entities(entities)
     entry.runtime_data.coordinator.async_update_listeners()
 

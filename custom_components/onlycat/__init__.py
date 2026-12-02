@@ -21,7 +21,6 @@ from .coordinator import OnlyCatDataUpdateCoordinator
 from .data.__init__ import OnlyCatConfigEntry, OnlyCatData
 from .data.device import Device
 from .data.event_store import EventStore
-from .data.event_summary import SubEvent
 from .services import async_setup_services
 
 if TYPE_CHECKING:
@@ -100,9 +99,18 @@ async def async_setup_entry(
                     reverse=True,
                 )
             if events and "eventId" in events[0]:
-                await entry.runtime_data.event_store.send_get_event_message(
-                    device.device_id, events[0]["eventId"], subscribe=False
+                event_id = events[0]["eventId"]
+                reply = await entry.runtime_data.event_store.send_get_event_message(
+                    device.device_id, event_id, subscribe=False
                 )
+                access_token = _access_token_from_reply(reply)
+                if access_token:
+                    await entry.runtime_data.event_store.send_get_event_summary(
+                        device.device_id,
+                        event_id,
+                        access_token,
+                        subscribe=False,
+                    )
 
     await refresh_subscriptions(None)
     entry.runtime_data.client.add_event_listener("connect", refresh_subscriptions)
@@ -111,10 +119,21 @@ async def async_setup_entry(
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     for device in entry.runtime_data.devices:
         await entry.runtime_data.event_store.run_event_listeners(device.device_id)
+        await entry.runtime_data.event_store.run_summary_listeners(device.device_id)
     for pet in entry.runtime_data.event_store.get_pets():
         await entry.runtime_data.event_store.run_pet_listeners(pet.rfid_code)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
     return True
+
+
+def _access_token_from_reply(reply: object) -> str | None:
+    """Return the event access token from a getEvent reply, if present."""
+    if not isinstance(reply, dict):
+        return None
+    body = reply.get("body")
+    if isinstance(body, dict) and body.get("accessToken"):
+        return body["accessToken"]
+    return reply.get("accessToken")
 
 
 async def _initialize_devices(entry: OnlyCatConfigEntry) -> None:
@@ -169,19 +188,7 @@ async def _initialize_pets(entry: OnlyCatConfigEntry) -> None:
             pet = entry.runtime_data.event_store.get_pet_by_rfid(rfid_code)
             pet.label = label
             if rfid_code in last_seen_rfids:
-                last_seen = last_seen_rfids[rfid_code]
-                try:
-                    pet.last_seen = datetime.fromisoformat(
-                        last_seen.get(
-                            "eventTimestamp",
-                            datetime.min.replace(tzinfo=UTC).isoformat(),
-                        )
-                    )
-                except (TypeError, ValueError):
-                    pet.last_seen = datetime.min.replace(tzinfo=UTC)
-                pet.update_from_subevent(
-                    SubEvent.from_api_response(last_seen.get("lastSubevent", None))
-                )
+                pet.update_from_last_seen(last_seen_rfids[rfid_code])
 
 
 async def async_unload_entry(

@@ -51,6 +51,29 @@
                 "name": "Human activity"
             }
         },
+        "sensor": {
+            "onlycat_last_event_sensor": {
+                "name": "Last flap event",
+                "state": {
+                    "transit_inward": "Came in",
+                    "transit_outward": "Went out",
+                    "breach_inward": "Pushed in",
+                    "breach_outward": "Pushed out",
+                    "peek_inward": "Peeked in, stayed outside",
+                    "peek_outward": "Peeked out, stayed inside",
+                    "deny_inward": "Denied entry",
+                    "deny_outward": "Denied exit",
+                    "unknown": "Unknown"
+                }
+            },
+            "onlycat_last_visitor_sensor": {
+                "name": "Last visitor",
+                "state": {
+                    "unknown_cat": "Unknown cat",
+                    "human": "Human"
+                }
+            }
+        },
         "device_tracker": {
             "onlycat_pet_tracker": {
                 "name": "{pet_name}'s presence"

@@ -111,8 +111,12 @@ class OnlyCatEventSensor(BinarySensorEntity):
         for subevent in summary.subevents:
             if subevent.rfid_code:
                 self._attr_extra_state_attributes["rfidCode"] = subevent.rfid_code
+                self._attr_extra_state_attributes["unknownCat"] = False
+            else:
+                self._attr_extra_state_attributes["unknownCat"] = True
             if subevent.direction:
                 self._attr_extra_state_attributes["direction"] = subevent.direction
             if subevent.action:
                 self._attr_extra_state_attributes["action"] = subevent.action
+            self._attr_extra_state_attributes["summaryKey"] = subevent.summary_key
         self.async_write_ha_state()

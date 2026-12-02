@@ -15,6 +15,8 @@ from homeassistant.const import STATE_HOME, STATE_NOT_HOME
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.util import slugify
 
+from .data.const import ONLYCAT_LOCATION_SOURCE_MANUAL
+
 _LOGGER = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
@@ -73,11 +75,17 @@ class OnlyCatPetTracker(TrackerEntity, RestoreEntity):
         self._attr_last_seen = pet.last_seen
 
     @property
-    def extra_state_attributes(self) -> dict[str, str] | None:
+    def extra_state_attributes(self) -> dict[str, str | int | None] | None:
         """Return device specific attributes, so last_seen survives restarts."""
         if self._attr_last_seen is None:
             return None
-        return {"last_seen": self._attr_last_seen.isoformat()}
+        return {
+            "last_seen": self._attr_last_seen.isoformat(),
+            "location_source": self.pet.location_source,
+            "last_action": self.pet.last_action,
+            "last_direction": self.pet.last_direction,
+            "last_event_id": self.pet.last_event_id,
+        }
 
     async def async_added_to_hass(self) -> None:
         """Subscribe to pet updates and restore a more recent previous location."""
@@ -124,6 +132,7 @@ class OnlyCatPetTracker(TrackerEntity, RestoreEntity):
             _LOGGER.debug("Manual update of location cannot be set to %s", location)
             return
         self.pet.location = location
+        self.pet.location_source = ONLYCAT_LOCATION_SOURCE_MANUAL
         self.pet.last_seen = datetime.now(UTC)
         self._attr_last_seen = self.pet.last_seen
         self._attr_in_zones = ["zone.home"] if location == STATE_HOME else []
