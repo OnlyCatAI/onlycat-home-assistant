@@ -11,7 +11,6 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
 )
 from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.translation import async_get_translations
 
 from .const import DOMAIN
 from .data.event_summary import EVENT_OPTIONS
@@ -22,8 +21,6 @@ if TYPE_CHECKING:
     from .data.device import Device
     from .data.event_store import EventStore
     from .data.event_summary import EventSummary, SubEvent
-
-TRANSLATION_PREFIX = f"component.{DOMAIN}.entity.sensor."
 
 
 class OnlyCatLastEventSensor(SensorEntity):
@@ -138,34 +135,19 @@ class OnlyCatLastVisitorSensor(SensorEntity):
         self.device: Device = device
         self._event_store = event_store
         self._attr_native_value = None
-        self._unknown_cat_label = "Unknown cat"
         self._attr_unique_id = (
             device.device_id.replace("-", "_").lower() + "_last_visitor"
         )
         self.entity_id = "sensor." + self._attr_unique_id
 
     async def async_added_to_hass(self) -> None:
-        """Subscribe to summary updates and load the localised unknown label."""
+        """Subscribe to summary updates once added to hass."""
         await super().async_added_to_hass()
-        self._unknown_cat_label = await self._translated_label("unknown_cat")
         self.async_on_remove(
             self._event_store.add_event_summary_listener(
                 self.device.device_id, self.on_event_summary
             )
         )
-
-    async def _translated_label(self, key: str) -> str:
-        """Return a translated label for a synthetic visitor."""
-        fallback = key.replace("_", " ").capitalize()
-        if self.hass is None:
-            return fallback
-        translations = await async_get_translations(
-            self.hass, self.hass.config.language, "entity", [DOMAIN]
-        )
-        translation_key = (
-            TRANSLATION_PREFIX + f"onlycat_last_visitor_sensor.state.{key}"
-        )
-        return translations.get(translation_key, fallback)
 
     async def on_event_summary(self, summary: EventSummary) -> None:
         """Handle a new event summary."""
@@ -175,7 +157,7 @@ class OnlyCatLastVisitorSensor(SensorEntity):
         if last is None:
             self._attr_native_value = None
         elif last.rfid_code is None:
-            self._attr_native_value = self._unknown_cat_label
+            self._attr_native_value = "unknown_cat"
         else:
             pet = self._event_store.get_pet_by_rfid(last.rfid_code)
             self._attr_native_value = pet.label or last.rfid_code

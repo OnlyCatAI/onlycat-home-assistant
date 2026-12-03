@@ -23,6 +23,17 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 
+def _parse_timestamp(value: str | None) -> datetime | None:
+    """Parse an ISO timestamp from the API and normalise it to UTC."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
 @dataclass
 class Pet:
     """Data representing a pet."""
@@ -34,6 +45,7 @@ class Pet:
     last_seen_summary: EventSummary | None = None
     label: str | None = None
     location_source: str | None = None
+    location_updated_at: datetime | None = None
     last_action: str | None = None
     last_direction: str | None = None
     last_event_id: int | None = None
@@ -59,36 +71,53 @@ class Pet:
         """
         Update pet data from a getRfidLastSeenByDevice entry.
 
-        The server's explicit ``location`` wins, because it also carries
-        manual corrections made in the OnlyCat app. The last subevent is only
-        used when the server has no location.
+        The server's ``locationUpdatedAt`` decides whether its location is
+        newer than the last location change we know about. This keeps a manual
+        change made in HA from being overwritten by an older app snapshot,
+        while still applying newer events or manual corrections from the app.
         """
-        self.last_event_id = last_seen.get("eventId", self.last_event_id)
-        self.location_source = last_seen.get("locationSource", self.location_source)
-        subevent_data = last_seen.get("lastSubevent")
-        subevent = SubEvent.from_api_response(subevent_data) if subevent_data else None
-        if subevent is not None:
-            self.last_action = str(subevent.action)
-            self.last_direction = str(subevent.direction)
+        event_timestamp = _parse_timestamp(last_seen.get("eventTimestamp"))
+        location_updated_at = (
+            _parse_timestamp(last_seen.get("locationUpdatedAt")) or event_timestamp
+        )
+        server_is_stale = (
+            self.location_updated_at is not None
+            and location_updated_at is not None
+            and location_updated_at < self.location_updated_at
+        )
 
-        location = last_seen.get("location")
-        if location == ONLYCAT_LOCATION_INSIDE:
-            self.location = STATE_HOME
-        elif location == ONLYCAT_LOCATION_OUTSIDE:
-            self.location = STATE_NOT_HOME
-        elif subevent is not None:
-            self.update_from_subevent(subevent)
+        if server_is_stale:
+            _LOGGER.debug(
+                "Ignoring stale location for pet %s (server %s, local %s)",
+                self.rfid_code,
+                location_updated_at,
+                self.location_updated_at,
+            )
+        else:
+            self.last_event_id = last_seen.get("eventId", self.last_event_id)
+            subevent_data = last_seen.get("lastSubevent")
+            subevent = (
+                SubEvent.from_api_response(subevent_data) if subevent_data else None
+            )
+            if subevent is not None:
+                self.last_action = str(subevent.action)
+                self.last_direction = str(subevent.direction)
 
-        event_timestamp = last_seen.get("eventTimestamp")
+            location = last_seen.get("location")
+            if location == ONLYCAT_LOCATION_INSIDE:
+                self.location = STATE_HOME
+            elif location == ONLYCAT_LOCATION_OUTSIDE:
+                self.location = STATE_NOT_HOME
+            elif subevent is not None:
+                self.update_from_subevent(subevent)
+            self.location_source = last_seen.get("locationSource", self.location_source)
+            if location_updated_at is not None:
+                self.location_updated_at = location_updated_at
+
         if event_timestamp is not None:
-            try:
-                self.last_seen = datetime.fromisoformat(event_timestamp)
-            except (TypeError, ValueError):
-                _LOGGER.debug(
-                    "Unable to parse last seen timestamp for pet %s: %s",
-                    self.rfid_code,
-                    event_timestamp,
-                )
-                self.last_seen = datetime.min.replace(tzinfo=UTC)
-        elif self.last_seen is None:
+            if not server_is_stale and (
+                self.last_seen is None or event_timestamp >= self.last_seen
+            ):
+                self.last_seen = event_timestamp
+        elif self.last_seen is None and not server_is_stale:
             self.last_seen = datetime.min.replace(tzinfo=UTC)

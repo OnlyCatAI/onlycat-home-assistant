@@ -8,8 +8,9 @@
 - Add a "Last visitor" sensor that names the cat of the latest event, or a localised "Unknown cat" when the flap did not recognise it.
 - Unknown visitors (subevents without an `rfidCode`) are no longer dropped and appear on both new sensors.
 - Peek and deny no longer move the pet tracker: looking in while outside or out while inside keeps the cat where it was. Breach now moves the cat like a transit instead of being treated as a peek.
-- Pet locations follow `getRfidLastSeenByDevice`, so manual corrections made in the OnlyCat app are applied. They are refreshed on every poll and on reconnect.
-- The flap event sensor exposes `summaryKey` and `unknownCat`; pet trackers expose `location_source`, `last_action`, `last_direction` and `last_event_id`.
+- Pet locations follow `getRfidLastSeenByDevice`, so manual corrections made in the OnlyCat app are applied on every poll and on reconnect. A more recent manual change made in HA is kept instead of being overwritten by an older app snapshot.
+- The flap event sensor exposes `summaryKey` and `unknownCat`; pet trackers expose `location_source`, `location_updated_at`, `last_action`, `last_direction` and `last_event_id`.
+- `last_event_id` now updates immediately from event summaries instead of only on the next coordinator poll.
 - Apply event summaries only once every frame is processed, ignore stale summaries, and load the latest summary on startup.
 
 ## v2.0.10

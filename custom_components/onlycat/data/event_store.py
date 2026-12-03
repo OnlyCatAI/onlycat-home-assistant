@@ -126,17 +126,48 @@ class EventStore:
             or self._applied_summaries.get(device_id) == summary.event_id
         ):
             return False
+        summary_timestamp = summary.timestamp or (
+            event.timestamp if event is not None else None
+        )
         changed_pets = set()
         for subevent in summary.subevents:
             if subevent.rfid_code:
                 pet = self.get_pet_by_rfid(subevent.rfid_code)
+                if (
+                    pet.last_event_id is not None
+                    and summary.event_id < pet.last_event_id
+                ):
+                    _LOGGER.debug(
+                        "Ignoring older summary %s for pet %s (current %s)",
+                        summary.event_id,
+                        pet.rfid_code,
+                        pet.last_event_id,
+                    )
+                    continue
+                if (
+                    summary_timestamp is not None
+                    and pet.location_updated_at is not None
+                    and summary_timestamp < pet.location_updated_at
+                ):
+                    _LOGGER.debug(
+                        "Ignoring older summary %s for pet %s (server %s, local %s)",
+                        summary.event_id,
+                        pet.rfid_code,
+                        summary_timestamp,
+                        pet.location_updated_at,
+                    )
+                    continue
                 pet.last_seen_summary = summary
+                pet.last_event_id = summary.event_id
                 if (
                     pet.last_seen_event
                     and pet.last_seen_event.event_id == summary.event_id
+                    and pet.last_seen_event.timestamp is not None
                 ):
                     pet.last_seen = pet.last_seen_event.timestamp
                 pet.update_from_subevent(subevent)
+                if summary_timestamp is not None:
+                    pet.location_updated_at = summary_timestamp
                 changed_pets.add(pet.rfid_code)
         self._applied_summaries[device_id] = summary.event_id
         for rfid_code in changed_pets:
