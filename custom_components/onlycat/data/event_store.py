@@ -126,9 +126,9 @@ class EventStore:
             or self._applied_summaries.get(device_id) == summary.event_id
         ):
             return False
-        summary_timestamp = summary.timestamp or (
+        summary_timestamp = (
             event.timestamp if event is not None else None
-        )
+        ) or summary.timestamp
         changed_pets = set()
         for subevent in summary.subevents:
             if subevent.rfid_code:
