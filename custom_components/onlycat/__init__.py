@@ -81,7 +81,7 @@ async def async_setup_entry(
         "rfidLastSeenUpdate", entry.runtime_data.event_store.on_rfid_last_seen_update
     )
 
-    async def refresh_subscriptions(args: dict | None) -> None:
+    async def refresh_subscriptions(args: dict | None = None) -> None:
         _LOGGER.debug("Refreshing subscriptions, caused by event: %s", args)
         for device in entry.runtime_data.devices:
             await entry.runtime_data.client.send_message(
@@ -183,7 +183,7 @@ async def _initialize_pets(entry: OnlyCatConfigEntry) -> None:
             "getLastSeenRfidCodesByDevice", {"deviceId": device.device_id}
         )
         last_seens = await entry.runtime_data.client.send_message(
-            "getRfidLastSeenByDevice", {"deviceId": device.device_id, "subscribe": True}
+            "getRfidLastSeenByDevice", {"deviceId": device.device_id}
         )
         last_seen_rfids = {last_seen["rfidCode"]: last_seen for last_seen in last_seens}
         for rfid in rfids:

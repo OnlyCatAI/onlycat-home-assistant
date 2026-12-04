@@ -60,6 +60,7 @@ class OnlyCatApiClient:
             ssl_verify=True,
         )
         self._socket.on("*", self.handle_event)
+        self._socket.on("connect", self.on_socket_connect)
         self.add_event_listener("connect", self.on_connected)
 
     async def connect(self) -> None:
@@ -147,6 +148,10 @@ class OnlyCatApiClient:
     async def wait(self) -> None:
         """Wait until client is disconnected."""
         await self._socket.wait()
+
+    async def on_socket_connect(self) -> None:
+        """Forward the reserved connect event to the connect listeners."""
+        await self.handle_event("connect")
 
     async def on_connected(self) -> None:
         """Handle connected event."""
