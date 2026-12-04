@@ -6,7 +6,7 @@ HomeAssistant integration for [OnlyCat](https://www.onlycat.com/) flaps.
 
 * 🏠 Know whether your pet is home or on the hunt using the Device Tracker
   * 🕒 Know when your pet was last seen by the device, whether it transited or not
-  * 🐾 In case your pet chooses another exit, you can override the presence using the `set_pet_location` service
+  * 🐾 In case your pet chooses another exit, you can override the presence using the `set_pet_location` service, which also updates the location in the OnlyCat app
 * 🔎 Keep track of your device and build automations with it using binary sensors for:
    * 📶 Flap connection status
    * 🕒 Flap events (including timestamps, RFID codes, trigger source, and event classification)

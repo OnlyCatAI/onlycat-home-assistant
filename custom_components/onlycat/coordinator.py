@@ -73,6 +73,7 @@ class OnlyCatDataUpdateCoordinator(DataUpdateCoordinator):
             if not rfid_code:
                 continue
             pet = runtime_data.event_store.get_pet_by_rfid(rfid_code)
+            pet.device_ids.add(device.device_id)
             pet.update_from_last_seen(last_seen)
             changed.add(rfid_code)
         for rfid_code in changed:

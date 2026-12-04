@@ -3,6 +3,7 @@
 from unittest.mock import AsyncMock, call
 
 import pytest
+from homeassistant.const import STATE_HOME, STATE_NOT_HOME
 
 from custom_components.onlycat.data.event import Event
 from custom_components.onlycat.data.event_store import EventStore
@@ -156,3 +157,79 @@ async def test_listener_removed_during_run() -> None:
     await store.run_event_listeners(device_id)
 
     second_listener.assert_called_once_with(event)
+
+
+@pytest.mark.asyncio
+async def test_send_set_pet_location() -> None:
+    """Test that a location change is sent to every device the pet is known on."""
+    api_client = AsyncMock()
+    store = EventStore(api_client)
+    pet = Pet(rfid_code="RFID-1", location=STATE_HOME, last_seen=None)
+    pet.device_ids.update({"OC-1", "OC-2"})
+
+    await store.send_set_pet_location(pet, STATE_NOT_HOME)
+
+    api_client.send_message.assert_has_awaits(
+        [
+            call(
+                "setRfidLastSeenLocation",
+                {"deviceId": device_id, "rfidCode": "RFID-1", "location": "OUTSIDE"},
+            )
+            for device_id in ("OC-1", "OC-2")
+        ],
+        any_order=True,
+    )
+
+    api_client.send_message.reset_mock()
+    await store.send_set_pet_location(pet, STATE_HOME)
+    for sent in api_client.send_message.await_args_list:
+        assert sent.args[1]["location"] == "INSIDE"
+
+
+@pytest.mark.asyncio
+async def test_on_rfid_last_seen_update() -> None:
+    """Test that an rfidLastSeenUpdate push updates the pet and its listeners."""
+    store = EventStore(AsyncMock())
+    pet = Pet(rfid_code="123456789012345", location=STATE_NOT_HOME, last_seen=None)
+    store.add_pet(pet)
+    listener = AsyncMock()
+    store.add_pet_listener(pet.rfid_code, listener)
+
+    await store.on_rfid_last_seen_update(
+        {
+            "deviceId": "OC-00000000001",
+            "rfidCode": "123456789012345",
+            "type": "update",
+            "timestamp": "2026-12-04T07:15:49.794Z",
+            "body": {
+                "deviceId": "OC-00000000001",
+                "rfidCode": "123456789012345",
+                "eventId": 14469,
+                "eventTimestamp": "2026-12-03T15:14:30.000Z",
+                "lastSubevent": {
+                    "startFrameIndex": 9,
+                    "endFrameIndex": 144,
+                    "rfidCode": "123456789012345",
+                    "direction": "OUTWARD",
+                    "action": "DENY",
+                },
+                "location": "INSIDE",
+                "locationSource": "MANUAL",
+                "updatedAt": "2026-12-04T07:15:49.000Z",
+                "locationUpdatedAt": "2026-12-04T07:15:50.000Z",
+                "locationUpdatedByUserId": 1025,
+                "hiddenAt": None,
+                "hiddenEventId": None,
+                "hiddenByUserId": None,
+            },
+        }
+    )
+
+    assert pet.location == STATE_HOME
+    assert pet.location_source == "MANUAL"
+    assert pet.device_ids == {"OC-00000000001"}
+    listener.assert_awaited_once_with(pet)
+
+    listener.reset_mock()
+    await store.on_rfid_last_seen_update({"deviceId": "OC-00000000001"})
+    listener.assert_not_awaited()

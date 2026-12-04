@@ -1,6 +1,6 @@
 set_pet_location:
   name: Set pet location
-  description: Overrides the current location of a pet
+  description: Overrides the current location of a pet and updates it in the OnlyCat app
   fields:
     device_tracker:
       name: Pet Device Tracker
@@ -18,7 +18,7 @@ set_pet_location:
 
 toggle_pet_location:
   name: Toggle pet location
-  description: Toggles the current location of a pet between home and not_home
+  description: Toggles the current location of a pet between home and not_home and updates it in the OnlyCat app
   fields:
     device_tracker:
       name: Pet Device Tracker
