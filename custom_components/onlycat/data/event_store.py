@@ -4,11 +4,12 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from homeassistant.const import STATE_UNKNOWN
+from homeassistant.const import STATE_HOME, STATE_UNKNOWN
 
 from custom_components.onlycat.api import OnlyCatApiClient
 from custom_components.onlycat.data.pet import Pet
 
+from .const import ONLYCAT_LOCATION_INSIDE, ONLYCAT_LOCATION_OUTSIDE
 from .event import Event, EventUpdate
 from .event_summary import EventSummary
 
@@ -63,6 +64,23 @@ class EventStore:
                 "subscribe": subscribe,
             },
         )
+
+    async def send_set_pet_location(self, pet: Pet, location: str) -> None:
+        """Send setRfidLastSeenLocation to every device the pet is known on."""
+        api_location = (
+            ONLYCAT_LOCATION_INSIDE
+            if location == STATE_HOME
+            else ONLYCAT_LOCATION_OUTSIDE
+        )
+        for device_id in pet.device_ids:
+            await self._api_client.send_message(
+                "setRfidLastSeenLocation",
+                {
+                    "deviceId": device_id,
+                    "rfidCode": pet.rfid_code,
+                    "location": api_location,
+                },
+            )
 
     async def on_device_event_update(self, data: dict) -> None:
         """Handle deviceEventUpdate messages."""
@@ -202,6 +220,17 @@ class EventStore:
             _LOGGER.warning("Received event summary update with no body: %s", data)
             return
         await self.on_get_event_summary(data["body"])
+
+    async def on_rfid_last_seen_update(self, data: dict) -> None:
+        """Handle rfidLastSeenUpdate messages."""
+        if "body" not in data:
+            _LOGGER.warning("Received rfid last seen update with no body: %s", data)
+            return
+        last_seen = data["body"]
+        pet = self.get_pet_by_rfid(last_seen["rfidCode"])
+        pet.device_ids.add(last_seen["deviceId"])
+        pet.update_from_last_seen(last_seen)
+        await self.run_pet_listeners(pet.rfid_code)
 
     def get_current_event(self, device_id: str) -> Event | None:
         """Return the current event for a device, if one has been received."""

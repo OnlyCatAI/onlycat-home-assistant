@@ -15,6 +15,7 @@ from datetime import timedelta
 
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
+from .api import OnlyCatApiClientCommunicationError
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -73,6 +74,7 @@ class OnlyCatDataUpdateCoordinator(DataUpdateCoordinator):
             if not rfid_code:
                 continue
             pet = runtime_data.event_store.get_pet_by_rfid(rfid_code)
+            pet.device_ids.add(device.device_id)
             pet.update_from_last_seen(last_seen)
             changed.add(rfid_code)
         for rfid_code in changed:
@@ -85,7 +87,7 @@ class OnlyCatDataUpdateCoordinator(DataUpdateCoordinator):
         for device in self.config_entry.runtime_data.devices:
             try:
                 await self.fetch_pet_locations(device)
-            except TimeoutError:
+            except OnlyCatApiClientCommunicationError:
                 _LOGGER.exception("Error fetching OnlyCat pet locations")
             await self.fetch_device_transit_policies(device)
             data[device.device_id] = {}
@@ -104,8 +106,8 @@ class OnlyCatDataUpdateCoordinator(DataUpdateCoordinator):
                         ),
                     },
                 )
-            except TimeoutError:
-                _LOGGER.exception("Error fetching OnlyCat errors: %s")
+            except OnlyCatApiClientCommunicationError:
+                _LOGGER.exception("Error fetching OnlyCat errors")
             if self.config_entry.data["settings"].get("enable_detailed_metrics", False):
                 try:
                     data[device.device_id][
@@ -117,6 +119,6 @@ class OnlyCatDataUpdateCoordinator(DataUpdateCoordinator):
                             "limit": 1,
                         },
                     )
-                except TimeoutError:
-                    _LOGGER.exception("Error fetching OnlyCat metrics: %s")
+                except OnlyCatApiClientCommunicationError:
+                    _LOGGER.exception("Error fetching OnlyCat metrics")
         return data

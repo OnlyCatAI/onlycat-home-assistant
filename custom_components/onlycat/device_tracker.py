@@ -164,3 +164,4 @@ class OnlyCatPetTracker(TrackerEntity, RestoreEntity):
             self.pet.last_seen,
         )
         self.async_write_ha_state()
+        await self._event_store.send_set_pet_location(self.pet, location)

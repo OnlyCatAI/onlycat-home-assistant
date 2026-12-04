@@ -1,8 +1,10 @@
 """Tests for EventStore."""
 
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, call
 
 import pytest
+from homeassistant.const import STATE_HOME, STATE_NOT_HOME
 
 from custom_components.onlycat.data.event import Event
 from custom_components.onlycat.data.event_store import EventStore
@@ -156,3 +158,206 @@ async def test_listener_removed_during_run() -> None:
     await store.run_event_listeners(device_id)
 
     second_listener.assert_called_once_with(event)
+
+
+@pytest.mark.asyncio
+async def test_send_set_pet_location() -> None:
+    """Test that a location change is sent to every device the pet is known on."""
+    api_client = AsyncMock()
+    store = EventStore(api_client)
+    pet = Pet(rfid_code="RFID-1", location=STATE_HOME, last_seen=None)
+    pet.device_ids.update({"OC-1", "OC-2"})
+
+    await store.send_set_pet_location(pet, STATE_NOT_HOME)
+
+    api_client.send_message.assert_has_awaits(
+        [
+            call(
+                "setRfidLastSeenLocation",
+                {"deviceId": device_id, "rfidCode": "RFID-1", "location": "OUTSIDE"},
+            )
+            for device_id in ("OC-1", "OC-2")
+        ],
+        any_order=True,
+    )
+
+    api_client.send_message.reset_mock()
+    await store.send_set_pet_location(pet, STATE_HOME)
+    for sent in api_client.send_message.await_args_list:
+        assert sent.args[1]["location"] == "INSIDE"
+
+
+@pytest.mark.asyncio
+async def test_on_rfid_last_seen_update() -> None:
+    """Test that an rfidLastSeenUpdate push updates the pet and its listeners."""
+    store = EventStore(AsyncMock())
+    pet = Pet(rfid_code="123456789012345", location=STATE_NOT_HOME, last_seen=None)
+    store.add_pet(pet)
+    listener = AsyncMock()
+    store.add_pet_listener(pet.rfid_code, listener)
+
+    await store.on_rfid_last_seen_update(
+        {
+            "deviceId": "OC-00000000001",
+            "rfidCode": "123456789012345",
+            "type": "update",
+            "timestamp": "2026-12-04T07:15:49.794Z",
+            "body": {
+                "deviceId": "OC-00000000001",
+                "rfidCode": "123456789012345",
+                "eventId": 14469,
+                "eventTimestamp": "2026-12-03T15:14:30.000Z",
+                "lastSubevent": {
+                    "startFrameIndex": 9,
+                    "endFrameIndex": 144,
+                    "rfidCode": "123456789012345",
+                    "direction": "OUTWARD",
+                    "action": "DENY",
+                },
+                "location": "INSIDE",
+                "locationSource": "MANUAL",
+                "updatedAt": "2026-12-04T07:15:49.000Z",
+                "locationUpdatedAt": "2026-12-04T07:15:50.000Z",
+                "locationUpdatedByUserId": 1025,
+                "hiddenAt": None,
+                "hiddenEventId": None,
+                "hiddenByUserId": None,
+            },
+        }
+    )
+
+    assert pet.location == STATE_HOME
+    assert pet.location_source == "MANUAL"
+    assert pet.device_ids == {"OC-00000000001"}
+    listener.assert_awaited_once_with(pet)
+
+    listener.reset_mock()
+    await store.on_rfid_last_seen_update({"deviceId": "OC-00000000001"})
+    listener.assert_not_awaited()
+
+
+DEVICE_ID = "OC-00000000001"
+EVENT_TIME = datetime(2026, 12, 3, 15, 14, 30, tzinfo=UTC)
+
+
+def _summary(event_id: int, processed_frame_count: int) -> dict:
+    return {
+        "deviceId": DEVICE_ID,
+        "eventId": event_id,
+        "processedFrameCount": processed_frame_count,
+        "subevents": [
+            {"rfidCode": "RFID-1", "action": "TRANSIT", "direction": "OUTWARD"}
+        ],
+    }
+
+
+def _event(event_id: int, timestamp: datetime = EVENT_TIME) -> Event:
+    return Event(
+        device_id=DEVICE_ID, event_id=event_id, frame_count=10, timestamp=timestamp
+    )
+
+
+def _store_with_pet() -> tuple[EventStore, Pet, AsyncMock, AsyncMock]:
+    store = EventStore(AsyncMock())
+    pet = Pet(rfid_code="RFID-1", location=STATE_HOME, last_seen=None)
+    store.add_pet(pet)
+    pet_listener = AsyncMock()
+    summary_listener = AsyncMock()
+    store.add_pet_listener(pet.rfid_code, pet_listener)
+    store.add_event_summary_listener(DEVICE_ID, summary_listener)
+    return store, pet, pet_listener, summary_listener
+
+
+@pytest.mark.asyncio
+async def test_summary_applied_when_event_arrives_later() -> None:
+    """Test that a summary waiting for its event is applied once it arrives."""
+    store, pet, pet_listener, summary_listener = _store_with_pet()
+    notified_final = []
+    summary_listener.side_effect = lambda summary: notified_final.append(
+        summary.is_final
+    )
+
+    await store.on_get_event_summary(_summary(1, 10))
+    assert pet.location == STATE_HOME
+    pet_listener.assert_not_awaited()
+
+    await store.on_get_event(_event(1))
+    assert pet.location == STATE_NOT_HOME
+    pet_listener.assert_awaited_once_with(pet)
+    # Notified when the summary arrived and again once it was applied
+    assert notified_final == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_final_summary_applied_after_event() -> None:
+    """Test that a final summary after its event moves the pet."""
+    store, pet, _, _ = _store_with_pet()
+    await store.on_get_event(_event(1))
+    await store.on_get_event_summary(_summary(1, 10))
+    assert pet.location == STATE_NOT_HOME
+    assert pet.last_event_id == 1
+
+
+@pytest.mark.asyncio
+async def test_non_final_summary_keeps_location() -> None:
+    """Test that a summary that is still processing does not move the pet."""
+    store, pet, pet_listener, _ = _store_with_pet()
+    await store.on_get_event(_event(1))
+    await store.on_get_event_summary(_summary(1, 5))
+    assert pet.location == STATE_HOME
+    pet_listener.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_final_summary_applied_once() -> None:
+    """Test that a final summary received twice is only applied once."""
+    store, pet, pet_listener, _ = _store_with_pet()
+    await store.on_get_event(_event(1))
+    await store.on_get_event_summary(_summary(1, 10))
+    pet.location = STATE_HOME
+    await store.on_get_event_summary(_summary(1, 10))
+    assert pet.location == STATE_HOME
+    pet_listener.assert_awaited_once_with(pet)
+
+
+@pytest.mark.asyncio
+async def test_stale_summary_ignored() -> None:
+    """Test that a summary of an older event does not replace the current one."""
+    store, _, _, summary_listener = _store_with_pet()
+    current = _event(2)
+    await store.on_get_event(current)
+    await store.on_get_event_summary(_summary(current.event_id, 10))
+    summary_listener.reset_mock()
+
+    await store.on_get_event_summary(_summary(1, 10))
+    summary_listener.assert_not_awaited()
+    await store.run_summary_listeners(DEVICE_ID)
+    assert summary_listener.await_args.args[0].event_id == current.event_id
+
+
+@pytest.mark.asyncio
+async def test_get_event_without_rfid_codes() -> None:
+    """Test that an event without RFID codes is handled."""
+    store = EventStore(AsyncMock())
+    event = _event(1)
+    event.rfid_codes = None
+    await store.on_get_event(event)
+    assert store.get_current_event(DEVICE_ID) is event
+
+
+@pytest.mark.asyncio
+async def test_older_summary_keeps_app_correction() -> None:
+    """Test that a summary of an older event keeps a newer app correction."""
+    store, pet, _, _ = _store_with_pet()
+    pet.update_from_last_seen(
+        {
+            "eventTimestamp": "2026-12-03T15:14:30.000Z",
+            "location": "INSIDE",
+            "locationSource": "MANUAL",
+            "locationUpdatedAt": "2026-12-04T07:15:50.000Z",
+        }
+    )
+    await store.on_get_event(_event(1))
+    await store.on_get_event_summary(_summary(1, 10))
+    assert pet.location == STATE_HOME
+    assert pet.location_source == "MANUAL"

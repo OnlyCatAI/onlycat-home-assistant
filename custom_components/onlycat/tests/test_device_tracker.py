@@ -3,7 +3,7 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from homeassistant.const import STATE_HOME
+from homeassistant.const import STATE_HOME, STATE_NOT_HOME
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from custom_components.onlycat.data.event_store import EventStore
@@ -39,3 +39,22 @@ async def test_pet_listener_lifecycle() -> None:
         remove_callback()
     await store.run_pet_listeners(pet.rfid_code)
     tracker.async_write_ha_state.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_manual_update_location_is_sent_to_api() -> None:
+    """Test that a manual location change in HA is sent to the OnlyCat API."""
+    store = EventStore(api_client=AsyncMock())
+    store.send_set_pet_location = AsyncMock()
+    pet = Pet(rfid_code="RFID-1", location=STATE_HOME, last_seen=None)
+    store.add_pet(pet)
+    tracker = OnlyCatPetTracker(pet=pet, event_store=store)
+    tracker.async_write_ha_state = MagicMock()
+
+    await tracker.manual_update_location(STATE_NOT_HOME)
+    assert pet.location == STATE_NOT_HOME
+    store.send_set_pet_location.assert_awaited_once_with(pet, STATE_NOT_HOME)
+
+    store.send_set_pet_location.reset_mock()
+    await tracker.manual_update_location("somewhere")
+    store.send_set_pet_location.assert_not_awaited()

@@ -12,6 +12,9 @@
 - The flap event sensor exposes `summaryKey` and `unknownCat`; pet trackers expose `location_source`, `location_updated_at`, `last_action`, `last_direction` and `last_event_id`.
 - `last_event_id` now updates immediately from event summaries instead of only on the next coordinator poll.
 - Apply event summaries only once every frame is processed, ignore stale summaries, and load the latest summary on startup.
+- `set_pet_location` and `toggle_pet_location` now also set the pet's location in the OnlyCat app (`setRfidLastSeenLocation`). Location changes pushed by OnlyCat (`rfidLastSeenUpdate`) are applied immediately; the subscription is renewed on every reconnect.
+- Subscriptions are now renewed after the connection to OnlyCat is re-established. The socket's `connect` event was never delivered to the integration, so subscriptions were lost after a reconnect.
+- A failed request during a poll (pet locations, errors, metrics) no longer skips the remaining fetches for that flap. Only `TimeoutError` was caught, which the API client never raises.
 
 ## v2.0.10
 ### Changes

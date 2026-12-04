@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -49,6 +49,7 @@ class Pet:
     last_action: str | None = None
     last_direction: str | None = None
     last_event_id: int | None = None
+    device_ids: set[str] = field(default_factory=set)
 
     def update_from_subevent(self, subevent: SubEvent) -> None:
         """Update pet data from a subevent."""
