@@ -196,8 +196,6 @@ class EventStore:
         """Handle replies from getEventSummary messages."""
         body = data.get("body", data) if isinstance(data, dict) else None
         if not body or "subevents" not in body:
-            # Updates that only mark the summary as invalidated or processing
-            # carry no subevents and would wipe the ones we already have.
             _LOGGER.debug("Ignoring event summary update without subevents: %s", data)
             return
         summary = EventSummary.from_api_response(data)
