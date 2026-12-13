@@ -86,11 +86,14 @@ class OnlyCatEventSensor(BinarySensorEntity):
                 event.event_id,
             )
             self._attr_is_on = True
-        self._attr_extra_state_attributes = {
-            "eventId": event.event_id,
-            "timestamp": event.timestamp,
-            "eventTriggerSource": event.event_trigger_source.name,
-        }
+            self._attr_extra_state_attributes = {}
+        self._attr_extra_state_attributes.update(
+            {
+                "eventId": event.event_id,
+                "timestamp": event.timestamp,
+                "eventTriggerSource": event.event_trigger_source.name,
+            }
+        )
         if event.event_classification:
             self._attr_extra_state_attributes["eventClassification"] = (
                 event.event_classification.name

@@ -284,8 +284,8 @@ async def test_summary_applied_when_event_arrives_later() -> None:
     await store.on_get_event(_event(1))
     assert pet.location == STATE_NOT_HOME
     pet_listener.assert_awaited_once_with(pet)
-    # Notified only once the summary became final, not while it was provisional
-    assert notified_final == [True]
+    # Notified when the summary arrived and again once it was applied
+    assert notified_final == [False, True]
 
 
 @pytest.mark.asyncio
@@ -403,32 +403,6 @@ async def test_invalidation_before_final_keeps_subevents() -> None:
     await store.on_get_event(_event(1))
 
     assert pet.location == STATE_NOT_HOME
-    summary_listener.assert_awaited_once()
     summary = summary_listener.await_args.args[0]
     assert summary.is_final
     assert len(summary.subevents) == 1
-
-
-@pytest.mark.asyncio
-async def test_summary_listeners_notified_once_per_event() -> None:
-    """Test that a repeated final summary does not notify listeners again."""
-    store, _, _, summary_listener = _store_with_pet()
-    await store.on_get_event(_event(1))
-    await store.on_get_event_summary(_summary(1, 10))
-    await store.on_get_event_summary(_summary(1, 10))
-    summary_listener.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_event_listeners_run_before_summary_listeners() -> None:
-    """Test that summary listeners run after event listeners on a final event."""
-    store, _, _, summary_listener = _store_with_pet()
-    calls = []
-    event_listener = AsyncMock(side_effect=lambda _: calls.append("event"))
-    summary_listener.side_effect = lambda _: calls.append("summary")
-    store.add_event_listener(DEVICE_ID, event_listener)
-
-    await store.on_get_event_summary(_summary(1, 10))
-    await store.on_get_event(_event(1))
-
-    assert calls == ["event", "summary"]

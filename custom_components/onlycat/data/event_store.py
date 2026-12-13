@@ -123,10 +123,9 @@ class EventStore:
                 pet.last_seen = event.timestamp
                 pet.last_seen_event = event
                 await self.run_pet_listeners(pet.rfid_code)
-        summary_applied = await self._apply_summary_if_final(event.device_id)
-        await self.run_event_listeners(event.device_id)
-        if summary_applied:
+        if await self._apply_summary_if_final(event.device_id):
             await self.run_summary_listeners(event.device_id)
+        await self.run_event_listeners(event.device_id)
 
     async def _apply_summary_if_final(self, device_id: str) -> bool:
         """
@@ -218,9 +217,8 @@ class EventStore:
         else:
             current.update_from(summary)
             summary = current
-        # Notify only once per event, when its summary becomes final
-        if await self._apply_summary_if_final(summary.device_id):
-            await self.run_summary_listeners(summary.device_id)
+        await self._apply_summary_if_final(summary.device_id)
+        await self.run_summary_listeners(summary.device_id)
 
     async def on_event_summary_update(self, data: dict) -> None:
         """Handle eventSummaryUpdate messages."""
