@@ -120,12 +120,11 @@ async def test_initialize_devices() -> None:
     mock_entry.runtime_data.devices = []
     mock_entry.runtime_data.client = AsyncMock()
     mock_entry.runtime_data.client.send_message.side_effect = mock_send_message
+    mock_entry.runtime_data.client.get_devices.return_value = get_devices
     await _initialize_devices(mock_entry)
 
     assert len(mock_entry.runtime_data.devices) == len(get_devices)
-    mock_entry.runtime_data.client.send_message.assert_any_call(
-        "getDevices", {"subscribe": True}
-    )
+    mock_entry.runtime_data.client.get_devices.assert_awaited_once_with(subscribe=True)
     for device_id in get_device:
         mock_entry.runtime_data.client.send_message.assert_any_call(
             "getDevice", {"deviceId": device_id, "subscribe": True}

@@ -15,6 +15,13 @@
                     "enable_detailed_metrics": "Erweiterte Metriken einschalten (~50 weitere Attribute auf dem Fehler-Sensor)",
                     "poll_interval_hours": "Aktuallisierungsintervall in Stunden für Fehler- und Metriksensoren (0,25 = 15 Minuten)"
                 }
+            },
+            "reauth_confirm": {
+                "title": "OnlyCat erneut authentifizieren",
+                "description": "Der gespeicherte OnlyCat API-Schlüssel wurde abgelehnt. Erstelle einen neuen API-Schlüssel in der OnlyCat App unter Konto > API-Schlüssel und gib ihn hier ein.",
+                "data": {
+                    "access_token": "OnlyCat API-Schlüssel"
+                }
             }
         },
         "error": {
@@ -23,7 +30,9 @@
             "unknown": "Unbekannter Fehler."
         },
         "abort": {
-            "already_configured": "Diese Entität ist bereits konfiguriert."
+            "already_configured": "Diese Entität ist bereits konfiguriert.",
+            "reauth_successful": "Erneute Authentifizierung erfolgreich.",
+            "wrong_account": "Dieser API-Schlüssel gehört zu einem anderen OnlyCat-Konto."
         }
     },
     "entity": {

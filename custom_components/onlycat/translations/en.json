@@ -19,6 +19,13 @@
                     "enable_detailed_metrics": "Enable detailed metrics (adds ~50 more attributes to error-sensor)",
                     "poll_interval_hours": "Polling interval in hours for error and metric sensors (0.25 = 15 minutes)"
                 }
+            },
+            "reauth_confirm": {
+                "title": "Reauthenticate OnlyCat",
+                "description": "The stored OnlyCat API key was rejected. Create a new API key in the OnlyCat app under Account > API Keys and enter it below.",
+                "data": {
+                    "access_token": "OnlyCat API Key"
+                }
             }
         },
         "error": {
@@ -27,7 +34,9 @@
             "unknown": "Unknown error occurred."
         },
         "abort": {
-            "already_configured": "This entry is already configured."
+            "already_configured": "This entry is already configured.",
+            "reauth_successful": "Reauthentication was successful.",
+            "wrong_account": "This API key belongs to a different OnlyCat account."
         }
     },
     "entity": {

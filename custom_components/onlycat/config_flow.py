@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
 from homeassistant import config_entries
@@ -23,8 +24,10 @@ from .const import (
     CONF_POLL_INTERVAL_HOURS,
     DOMAIN,
     LOGGER,
-    ONLYCAT_API_STATUS_CODES,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -41,42 +44,22 @@ class OnlyCatFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         """Handle a flow initialized by the user."""
         _errors = {}
         if user_input is not None:
-            try:
-                _LOGGER.debug("Initializing API client")
-                client = OnlyCatApiClient(
-                    user_input[CONF_ACCESS_TOKEN],
-                    session=async_create_clientsession(self.hass),
-                )
-                user_id = None
-
-                async def on_user_update(data: any) -> None:
-                    nonlocal user_id
-                    if data is not None and "id" in data:
-                        user_id = str(data["id"])
-
-                settings = {}
-                settings["ignore_flap_motion_rules"] = user_input[
-                    CONF_IGNORE_FLAP_MOTION_RULES
-                ]
-                settings["ignore_motion_sensor_rules"] = user_input[
-                    CONF_IGNORE_MOTION_SENSOR_RULES
-                ]
-                settings["poll_interval_hours"] = user_input[CONF_POLL_INTERVAL_HOURS]
-                settings["enable_detailed_metrics"] = user_input.get(
-                    CONF_ENABLE_DETAILED_METRICS, False
-                )
-                client.add_event_listener("userUpdate", on_user_update)
-                await self._validate_connection(client)
-            except OnlyCatApiClientAuthenticationError as exception:
-                LOGGER.warning(exception)
-                _errors["base"] = "auth"
-            except OnlyCatApiClientCommunicationError as exception:
-                LOGGER.error(exception)
-                _errors["base"] = "connection"
-            except OnlyCatApiClientError as exception:
-                LOGGER.exception(exception)
-                _errors["base"] = "unknown"
-            else:
+            user_id, _errors = await self._async_validate_api_key(
+                user_input[CONF_ACCESS_TOKEN]
+            )
+            if not _errors:
+                settings = {
+                    "ignore_flap_motion_rules": user_input[
+                        CONF_IGNORE_FLAP_MOTION_RULES
+                    ],
+                    "ignore_motion_sensor_rules": user_input[
+                        CONF_IGNORE_MOTION_SENSOR_RULES
+                    ],
+                    "poll_interval_hours": user_input[CONF_POLL_INTERVAL_HOURS],
+                    "enable_detailed_metrics": user_input.get(
+                        CONF_ENABLE_DETAILED_METRICS, False
+                    ),
+                }
                 _LOGGER.debug("Creating entry with id %s", user_id)
                 await self.async_set_unique_id(unique_id=user_id)
                 self._abort_if_unique_id_configured()
@@ -135,6 +118,45 @@ class OnlyCatFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 },
             ),
             errors=_errors,
+        )
+
+    async def async_step_reauth(
+        self,
+        entry_data: Mapping[str, Any],  # noqa: ARG002 (required by HA signature)
+    ) -> config_entries.ConfigFlowResult:
+        """Handle reauthentication when the stored API key is rejected."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Ask for a new API key and validate it."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            user_id, errors = await self._async_validate_api_key(
+                user_input[CONF_ACCESS_TOKEN]
+            )
+            if not errors:
+                if user_id is not None:
+                    await self.async_set_unique_id(user_id)
+                    self._abort_if_unique_id_mismatch(reason="wrong_account")
+                return self.async_update_reload_and_abort(
+                    self._get_reauth_entry(),
+                    data_updates={"api_key": user_input[CONF_ACCESS_TOKEN]},
+                )
+
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_ACCESS_TOKEN): selector.TextSelector(
+                        selector.TextSelectorConfig(
+                            type=selector.TextSelectorType.PASSWORD,
+                        ),
+                    ),
+                }
+            ),
+            errors=errors,
         )
 
     async def async_step_reconfigure(
@@ -208,15 +230,40 @@ class OnlyCatFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    async def _async_validate_api_key(
+        self, api_key: str
+    ) -> tuple[str | None, dict[str, str]]:
+        """Validate an API key, return the account's user id and form errors."""
+        _LOGGER.debug("Initializing API client")
+        client = OnlyCatApiClient(
+            api_key,
+            session=async_create_clientsession(self.hass),
+        )
+        user_id: str | None = None
+
+        async def on_user_update(data: Any) -> None:
+            nonlocal user_id
+            if data is not None and "id" in data:
+                user_id = str(data["id"])
+
+        client.add_event_listener("userUpdate", on_user_update)
+        try:
+            await self._validate_connection(client)
+        except OnlyCatApiClientAuthenticationError as exception:
+            LOGGER.warning(exception)
+            return None, {"base": "auth"}
+        except OnlyCatApiClientCommunicationError as exception:
+            LOGGER.error(exception)
+            return None, {"base": "connection"}
+        except OnlyCatApiClientError as exception:
+            LOGGER.exception(exception)
+            return None, {"base": "unknown"}
+        return user_id, {}
+
     async def _validate_connection(self, client: OnlyCatApiClient) -> None:
         """Validate connection."""
-        await client.connect()
-        response = await client.send_message("getDevices", {"subscribe": False})
-        if (
-            type(response) is dict
-            and "code" in response
-            and response["code"] == ONLYCAT_API_STATUS_CODES["UNAUTHORIZED"]
-        ):
-            error_msg = "Invalid API key"
-            raise OnlyCatApiClientAuthenticationError(error_msg)
-        await client.disconnect()
+        try:
+            await client.connect()
+            await client.get_devices(subscribe=False)
+        finally:
+            await client.disconnect()

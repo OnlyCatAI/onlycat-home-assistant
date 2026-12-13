@@ -6,14 +6,16 @@ import logging
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
+import aiohttp
+import socketio
+import socketio.exceptions
+
+from .const import ONLYCAT_API_STATUS_CODES
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    import aiohttp
-
     from .data import OnlyCatData
-
-import socketio
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -77,6 +79,12 @@ class OnlyCatApiClient:
                 headers={"platform": "home-assistant", "device": "onlycat-hass"},
                 auth={"token": self._api_key},
             )
+        except (
+            socketio.exceptions.ConnectionError,
+            aiohttp.ClientError,
+            TimeoutError,
+        ) as exception:
+            raise OnlyCatApiClientCommunicationError(str(exception)) from exception
         except Exception as exception:
             raise OnlyCatApiClientError from exception
 
@@ -143,6 +151,20 @@ class OnlyCatApiClient:
                     data,
                     reply,
                 )
+        return reply
+
+    async def get_devices(self, *, subscribe: bool) -> list[dict[str, Any]]:
+        """Return the account's devices, raise on an invalid key or bad reply."""
+        reply = await self.send_message("getDevices", {"subscribe": subscribe})
+        if (
+            isinstance(reply, dict)
+            and reply.get("code") == ONLYCAT_API_STATUS_CODES["UNAUTHORIZED"]
+        ):
+            msg = "Invalid API key"
+            raise OnlyCatApiClientAuthenticationError(msg)
+        if not isinstance(reply, list):
+            msg = f"Unexpected getDevices response: {reply}"
+            raise OnlyCatApiClientCommunicationError(msg)
         return reply
 
     async def wait(self) -> None:
