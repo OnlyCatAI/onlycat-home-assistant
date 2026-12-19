@@ -3,13 +3,14 @@
 ## v2.1.0
 ### Breaking changes
 - Pet tracker entity IDs change from `device_tracker.<rfid>_tracker` to `device_tracker.onlycat_<rfid>`, as IDs starting with a number cause problems. Existing trackers are renamed automatically and keep their settings and history. Automations, scripts and dashboards using the old IDs must be updated. Entity IDs you changed yourself are not touched.
+- The flap event sensor's attributes are renamed to snake_case, like every other OnlyCat entity: `eventId` → `event_id`, `eventTriggerSource` → `event_trigger_source`, `eventClassification` → `event_classification`, `rfidCodes` → `rfid_codes`, `rfidCode` → `rfid_code`. `timestamp`, `direction` and `action` keep their names. Automations, templates and dashboards that read the old names must be updated. They don't raise an error, they just no longer match.
 ### Changes
 - Add a "Last flap event" sensor per flap that reports the same summary keys as the OnlyCat app: `transit`, `breach`, `peek` and `deny`, each `inward` or `outward`.
 - Add a "Last visitor" sensor that names the cat of the latest event, or a localised "Unknown cat" when the flap did not recognise it.
 - Unknown visitors (subevents without an `rfidCode`) are no longer dropped and appear on both new sensors.
 - Peek and deny no longer move the pet tracker: looking in while outside or out while inside keeps the cat where it was. Breach now moves the cat like a transit instead of being treated as a peek.
 - Pet locations follow `getRfidLastSeenByDevice`, so manual corrections made in the OnlyCat app are applied on every poll and on reconnect. A more recent manual change made in HA is kept instead of being overwritten by an older app snapshot.
-- The flap event sensor exposes `summaryKey` and `unknownCat`; pet trackers expose `location_source`, `location_updated_at`, `last_action`, `last_direction` and `last_event_id`.
+- The flap event sensor exposes `summary_key` and `unknown_cat`. `rfid_code` is now cleared when the last subevent was an unknown cat, instead of keeping the previous cat's RFID; pet trackers expose `location_source`, `location_updated_at`, `last_action`, `last_direction` and `last_event_id`.
 - `last_event_id` now updates immediately from event summaries instead of only on the next coordinator poll.
 - Apply event summaries only once every frame is processed, ignore stale summaries, and load the latest summary on startup.
 - `set_pet_location` and `toggle_pet_location` now also set the pet's location in the OnlyCat app (`setRfidLastSeenLocation`). Location changes pushed by OnlyCat (`rfidLastSeenUpdate`) are applied immediately; the subscription is renewed on every reconnect.

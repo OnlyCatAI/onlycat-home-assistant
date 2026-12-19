@@ -79,24 +79,24 @@ class OnlyCatEventSensor(BinarySensorEntity):
         """Handle event update."""
         if not event:
             return
-        if (self._attr_extra_state_attributes.get("eventId")) != event.event_id:
+        if (self._attr_extra_state_attributes.get("event_id")) != event.event_id:
             _LOGGER.info(
                 "Event ID has changed (%s -> %s), updating state.",
-                self._attr_extra_state_attributes.get("eventId"),
+                self._attr_extra_state_attributes.get("event_id"),
                 event.event_id,
             )
             self._attr_is_on = True
         self._attr_extra_state_attributes = {
-            "eventId": event.event_id,
+            "event_id": event.event_id,
             "timestamp": event.timestamp,
-            "eventTriggerSource": event.event_trigger_source.name,
+            "event_trigger_source": event.event_trigger_source.name,
         }
         if event.event_classification:
-            self._attr_extra_state_attributes["eventClassification"] = (
+            self._attr_extra_state_attributes["event_classification"] = (
                 event.event_classification.name
             )
         if event.rfid_codes:
-            self._attr_extra_state_attributes["rfidCodes"] = event.rfid_codes
+            self._attr_extra_state_attributes["rfid_codes"] = event.rfid_codes
         if event.frame_count:
             # Frame count is present, event is concluded
             self._attr_is_on = False
@@ -106,17 +106,18 @@ class OnlyCatEventSensor(BinarySensorEntity):
         """Handle event summary update."""
         if not summary:
             return
-        if (self._attr_extra_state_attributes.get("eventId")) != summary.event_id:
+        if (self._attr_extra_state_attributes.get("event_id")) != summary.event_id:
             return
         for subevent in summary.subevents:
-            if subevent.rfid_code:
-                self._attr_extra_state_attributes["rfidCode"] = subevent.rfid_code
-                self._attr_extra_state_attributes["unknownCat"] = False
-            else:
-                self._attr_extra_state_attributes["unknownCat"] = True
+            # Written per subevent, so rfid_code and unknown_cat always describe
+            # the same (last) subevent.
+            self._attr_extra_state_attributes["rfid_code"] = subevent.rfid_code
+            self._attr_extra_state_attributes["unknown_cat"] = (
+                subevent.rfid_code is None
+            )
             if subevent.direction:
-                self._attr_extra_state_attributes["direction"] = subevent.direction
+                self._attr_extra_state_attributes["direction"] = str(subevent.direction)
             if subevent.action:
-                self._attr_extra_state_attributes["action"] = subevent.action
-            self._attr_extra_state_attributes["summaryKey"] = subevent.summary_key
+                self._attr_extra_state_attributes["action"] = str(subevent.action)
+            self._attr_extra_state_attributes["summary_key"] = subevent.summary_key
         self.async_write_ha_state()
