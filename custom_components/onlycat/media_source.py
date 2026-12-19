@@ -2,10 +2,12 @@
 Media source for the videos of OnlyCat flap events.
 
 The event videos are finished MP4 recordings. They are offered here as media,
-which the frontend plays in a normal video player, instead of as a camera
-stream. The browser does not load the videos from the OnlyCat gateway itself:
-it loads them through OnlyCatVideoView, so the access tokens of the events
-stay in Home Assistant.
+which the frontend plays in a normal video player. Home Assistant's camera
+stream cannot play them: it treats the end of the file as a failure.
+
+The browser does not load the videos from the OnlyCat gateway itself: it
+loads them through OnlyCatVideoView, so the access tokens of the events stay
+in Home Assistant.
 """
 
 from __future__ import annotations

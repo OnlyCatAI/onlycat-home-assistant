@@ -96,11 +96,6 @@
             "onlycat_last_activity_image": {
                 "name": "Last activity image"
             }
-        },
-        "camera": {
-            "onlycat_last_activity_video": {
-                "name": "Last activity video"
-            }
         }
     }
 }
