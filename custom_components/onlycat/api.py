@@ -115,8 +115,19 @@ class OnlyCatApiClient:
                     "Error while handling event %s with args %s", event, args
                 )
 
-    async def send_message(self, event: str, data: any) -> Any | None:
-        """Send a message to the API."""
+    async def send_message(
+        self,
+        event: str,
+        data: any,
+        *,
+        notify_listeners: bool = True,
+    ) -> Any | None:
+        """
+        Send a message to the API.
+
+        The reply is passed to the listeners of the event, unless
+        notify_listeners is False.
+        """
         _LOGGER.debug(
             "Sending message to API - Event: %s, Data: %s, Data Type: %s",
             event,
@@ -131,8 +142,8 @@ class OnlyCatApiClient:
             )
             raise OnlyCatApiClientCommunicationError from exception
         _LOGGER.debug("Received reply for event %s: %s", event, reply)
-        if reply is None:
-            return None
+        if reply is None or not notify_listeners:
+            return reply
         for callback in list(self._listeners[event]):
             try:
                 await callback(reply)

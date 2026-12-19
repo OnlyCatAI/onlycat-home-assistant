@@ -21,6 +21,7 @@ from .coordinator import OnlyCatDataUpdateCoordinator
 from .data.__init__ import OnlyCatConfigEntry, OnlyCatData
 from .data.device import Device
 from .data.event_store import EventStore
+from .media_source import async_register_video_view
 from .services import async_setup_services
 
 if TYPE_CHECKING:
@@ -123,6 +124,7 @@ async def async_setup_entry(
     entry.runtime_data.client.add_event_listener("connect", refresh_subscriptions)
     entry.runtime_data.client.add_event_listener("userUpdate", refresh_subscriptions)
     await async_setup_services(hass, entry)
+    async_register_video_view(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     for device in entry.runtime_data.devices:
         await entry.runtime_data.event_store.run_event_listeners(device.device_id)
