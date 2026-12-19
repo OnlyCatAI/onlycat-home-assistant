@@ -42,7 +42,13 @@ RUNNING_EVENT = {"deviceId": DEVICE_ID, "eventId": 2, "accessToken": "token"}
 def make_hass(replies: dict[str, Any]) -> MagicMock:
     """Return hass with one loaded entry whose API answers with replies."""
     client = MagicMock()
-    client.send_message = AsyncMock(side_effect=lambda event, *_, **__: replies[event])
+
+    def reply(event: str, data: dict, **_: object) -> Any:
+        """Answer with the reply of the event, or of the requested event ID."""
+        answer = replies[event]
+        return answer(data) if callable(answer) else answer
+
+    client.send_message = AsyncMock(side_effect=reply)
     event_store = MagicMock()
     event_store.get_pets.return_value = [
         Pet(rfid_code="123", location="home", last_seen=None, label="Mittens")
@@ -78,7 +84,10 @@ async def test_browse_lists_events_newest_first() -> None:
     hass = make_hass({"getDeviceEvents": DEVICE_EVENTS})
     result = await OnlyCatMediaSource(hass).async_browse_media(item(hass, DEVICE_ID))
 
-    newest, oldest = result.children
+    latest, newest, oldest = result.children
+    assert latest.identifier == f"{DEVICE_ID}/latest"
+    assert latest.can_play
+    assert latest.thumbnail == newest.thumbnail
     assert newest.identifier == f"{DEVICE_ID}/2"
     assert oldest.identifier == f"{DEVICE_ID}/1"
     assert newest.can_play
@@ -124,6 +133,55 @@ async def test_resolve_fails_without_a_playable_video(
     identifier: str, replies: dict[str, Any]
 ) -> None:
     """Running events, missing tokens and bad identifiers do not resolve."""
+    hass = make_hass(replies)
+    with pytest.raises(Unresolvable):
+        await OnlyCatMediaSource(hass).async_resolve_media(item(hass, identifier))
+
+
+@pytest.mark.asyncio
+async def test_latest_resolves_to_the_newest_event() -> None:
+    """The latest alias plays the newest event, under its own event ID."""
+    hass = make_hass({"getDeviceEvents": DEVICE_EVENTS, "getEvent": FINISHED_EVENT})
+    media = await OnlyCatMediaSource(hass).async_resolve_media(
+        item(hass, f"{DEVICE_ID}/latest")
+    )
+
+    assert media.url == f"/api/onlycat/video/{DEVICE_ID}/2"
+
+
+@pytest.mark.asyncio
+async def test_latest_skips_an_event_that_is_still_recording() -> None:
+    """While the newest event is recording, the latest alias plays the one before."""
+
+    def get_event(data: dict) -> dict:
+        if data["eventId"] == 2:  # noqa: PLR2004
+            return RUNNING_EVENT
+        return {**FINISHED_EVENT, "eventId": 1}
+
+    hass = make_hass({"getDeviceEvents": DEVICE_EVENTS, "getEvent": get_event})
+    media = await OnlyCatMediaSource(hass).async_resolve_media(
+        item(hass, f"{DEVICE_ID}/latest")
+    )
+
+    assert media.url == f"/api/onlycat/video/{DEVICE_ID}/1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("identifier", "replies"),
+    [
+        (f"{DEVICE_ID}/latest", {"getDeviceEvents": []}),
+        (
+            f"{DEVICE_ID}/latest",
+            {"getDeviceEvents": DEVICE_EVENTS, "getEvent": RUNNING_EVENT},
+        ),
+        ("OC-99999999999/latest", {}),
+    ],
+)
+async def test_latest_fails_without_a_playable_event(
+    identifier: str, replies: dict[str, Any]
+) -> None:
+    """Without events, or while none can play, the latest alias does not resolve."""
     hass = make_hass(replies)
     with pytest.raises(Unresolvable):
         await OnlyCatMediaSource(hass).async_resolve_media(item(hass, identifier))

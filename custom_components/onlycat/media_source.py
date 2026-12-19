@@ -16,7 +16,7 @@ import logging
 from collections import OrderedDict
 from datetime import UTC, datetime
 from http import HTTPStatus
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 import aiohttp
 from aiohttp import hdrs, web
@@ -50,6 +50,9 @@ VIDEO_MIME_TYPE = "video/mp4"
 PROXY_URL = "/api/onlycat/video/{device_id}/{event_id}"
 
 MAX_EVENTS = 50
+# Newest events tried for "latest": the newest one may still be recording
+LATEST_CANDIDATES = 3
+LATEST: Final = "latest"
 MAX_CACHED_URLS = 32
 CHUNK_SIZE = 64 * 1024
 DATA_VIDEO_URLS = f"{DOMAIN}_video_urls"
@@ -152,13 +155,17 @@ async def async_get_video_url(
     return url
 
 
-def _parse_identifier(identifier: str | None) -> tuple[str | None, int | None]:
-    """Split an identifier into device ID and event ID."""
+def _parse_identifier(
+    identifier: str | None,
+) -> tuple[str | None, int | Literal["latest"] | None]:
+    """Split an identifier into device ID and event ID, or "latest"."""
     if not identifier:
         return None, None
     device_id, _, event_id = identifier.partition("/")
     if not event_id:
         return device_id, None
+    if event_id == LATEST:
+        return device_id, LATEST
     try:
         return device_id, int(event_id)
     except ValueError as err:
@@ -171,7 +178,8 @@ class OnlyCatMediaSource(MediaSource):
     Media source with the event videos of the OnlyCat flaps.
 
     Identifiers: "" for the list of flaps, "<device_id>" for the events of a
-    flap and "<device_id>/<event_id>" for the video of an event.
+    flap, "<device_id>/<event_id>" for the video of an event and
+    "<device_id>/latest" for the video of the newest finished event of a flap.
     """
 
     name = "OnlyCat"
@@ -187,16 +195,36 @@ class OnlyCatMediaSource(MediaSource):
         if device_id is None or event_id is None:
             msg = f"Not an OnlyCat event video: {item.identifier}"
             raise Unresolvable(msg)
-        # Fail here rather than in the video player when it cannot play
-        try:
-            await async_get_video_url(self.hass, device_id, event_id)
-        except VideoUnavailableError as err:
-            raise Unresolvable(str(err)) from err
-        # Home Assistant signs this relative URL for the browser
+        if event_id == LATEST:
+            event_id = await self._async_resolve_latest(device_id)
+        else:
+            # Fail here rather than in the video player when it cannot play
+            try:
+                await async_get_video_url(self.hass, device_id, event_id)
+            except VideoUnavailableError as err:
+                raise Unresolvable(str(err)) from err
+        # Home Assistant signs this relative URL for the browser. It names the
+        # event, so a new event does not change a video that is playing.
         return PlayMedia(
             PROXY_URL.format(device_id=device_id, event_id=event_id),
             VIDEO_MIME_TYPE,
         )
+
+    async def _async_resolve_latest(self, device_id: str) -> int:
+        """Return the ID of the newest event of a flap with a playable video."""
+        if (found := _find_device(self.hass, device_id)) is None:
+            msg = f"Unknown OnlyCat device {device_id}"
+            raise Unresolvable(msg)
+        events = await _async_device_events(*found)
+        reason = f"OnlyCat device {device_id} has no events"
+        for event in events[:LATEST_CANDIDATES]:
+            try:
+                await async_get_video_url(self.hass, device_id, event.event_id)
+            except VideoUnavailableError as err:
+                reason = str(err)
+                continue
+            return event.event_id
+        raise Unresolvable(reason)
 
     async def async_browse_media(self, item: MediaSourceItem) -> BrowseMediaSource:
         """Return the flaps, or the recent events of a flap."""
@@ -204,7 +232,7 @@ class OnlyCatMediaSource(MediaSource):
         if device_id is None:
             return self._browse_devices()
         if event_id is not None:
-            msg = "An OnlyCat event video cannot be browsed"
+            msg = "An OnlyCat video cannot be browsed"
             raise Unresolvable(msg)
         if (found := _find_device(self.hass, device_id)) is None:
             msg = f"Unknown OnlyCat device {device_id}"
@@ -242,28 +270,8 @@ class OnlyCatMediaSource(MediaSource):
     async def _browse_events(
         self, entry: OnlyCatConfigEntry, device: Device
     ) -> BrowseMediaSource:
-        """Return the most recent events of a flap, newest first."""
-        try:
-            reply = await entry.runtime_data.client.send_message(
-                "getDeviceEvents",
-                {"deviceId": device.device_id, "subscribe": False},
-                notify_listeners=False,
-            )
-        except OnlyCatApiClientError as err:
-            msg = f"Cannot get the events of {device.device_id}: {err}"
-            raise Unresolvable(msg) from err
-
-        events = [
-            event
-            for raw in reply or []
-            if isinstance(raw, dict)
-            and (event := Event.from_api_response(raw)) is not None
-            and event.event_id is not None
-        ]
-        events.sort(
-            key=lambda event: event.timestamp or datetime.min.replace(tzinfo=UTC),
-            reverse=True,
-        )
+        """Return the latest video and the most recent events of a flap."""
+        events = await _async_device_events(entry, device)
         pet_names = {
             pet.rfid_code: pet.label or pet.rfid_code
             for pet in entry.runtime_data.event_store.get_pets()
@@ -284,6 +292,20 @@ class OnlyCatMediaSource(MediaSource):
             )
             for event in events[:MAX_EVENTS]
         ]
+        if events:
+            children.insert(
+                0,
+                BrowseMediaSource(
+                    domain=DOMAIN,
+                    identifier=f"{device.device_id}/{LATEST}",
+                    media_class=MediaClass.VIDEO,
+                    media_content_type=VIDEO_MIME_TYPE,
+                    title="Latest event",
+                    can_play=True,
+                    can_expand=False,
+                    thumbnail=children[0].thumbnail,
+                ),
+            )
         return BrowseMediaSource(
             domain=DOMAIN,
             identifier=device.device_id,
@@ -295,6 +317,35 @@ class OnlyCatMediaSource(MediaSource):
             can_expand=True,
             children=children,
         )
+
+
+async def _async_device_events(
+    entry: OnlyCatConfigEntry, device: Device
+) -> list[Event]:
+    """Return the recent events of a flap, newest first."""
+    try:
+        # Without notifying the listeners, like getEvent above
+        reply = await entry.runtime_data.client.send_message(
+            "getDeviceEvents",
+            {"deviceId": device.device_id, "subscribe": False},
+            notify_listeners=False,
+        )
+    except OnlyCatApiClientError as err:
+        msg = f"Cannot get the events of {device.device_id}: {err}"
+        raise Unresolvable(msg) from err
+
+    events = [
+        event
+        for raw in reply or []
+        if isinstance(raw, dict)
+        and (event := Event.from_api_response(raw)) is not None
+        and event.event_id is not None
+    ]
+    events.sort(
+        key=lambda event: event.timestamp or datetime.min.replace(tzinfo=UTC),
+        reverse=True,
+    )
+    return events
 
 
 def _event_title(event: Event, pet_names: dict[str, str]) -> str:

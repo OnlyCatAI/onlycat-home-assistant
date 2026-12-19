@@ -4,7 +4,7 @@
 ### Breaking changes
 - The "Last activity video" camera is removed, and with it the entity `camera.<device>_last_activity_video`. Its stream never worked: the video is a finished recording, which Home Assistant's stream feature cannot play, so the camera became unavailable after a few seconds and restarted in a loop (https://github.com/OnlyCatAI/onlycat-home-assistant/issues/240). The event videos are now in the media browser (see below), and the still of the latest event stays available as the "Last activity image" entity. Dashboards and automations using the camera must be updated.
 ### Changes
-- Add an OnlyCat media source: the videos of the recent events of each flap can be played in full, with seeking, from the media browser, and sent to media players with `media-source://onlycat/<device_id>/<event_id>`. The videos are passed through Home Assistant, so the access tokens of the events are not exposed to the browser.
+- Add an OnlyCat media source: the videos of the recent events of each flap can be played in full, with seeking, from the media browser, and sent to media players with `media-source://onlycat/<device_id>/<event_id>`. `media-source://onlycat/<device_id>/latest` always plays the newest finished event of a flap, for example from a dashboard button or an automation. The videos are passed through Home Assistant, so the access tokens of the events are not exposed to the browser.
 
 ## v2.1.0
 ### Breaking changes
