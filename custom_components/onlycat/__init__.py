@@ -12,11 +12,16 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from homeassistant.const import Platform
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import slugify
 
-from .api import OnlyCatApiClient
+from .api import (
+    OnlyCatApiClient,
+    OnlyCatApiClientAuthenticationError,
+    OnlyCatApiClientCommunicationError,
+)
 from .coordinator import OnlyCatDataUpdateCoordinator
 from .data.__init__ import OnlyCatConfigEntry, OnlyCatData
 from .data.device import Device
@@ -24,6 +29,8 @@ from .data.event_store import EventStore
 from .services import async_setup_services
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from homeassistant.core import HomeAssistant
 
 PLATFORMS: list[Platform] = [
@@ -56,12 +63,6 @@ async def async_setup_entry(
         settings=entry.data["settings"],
         coordinator=OnlyCatDataUpdateCoordinator(hass=hass, config_entry=entry),
     )
-    await entry.runtime_data.client.connect()
-
-    await _initialize_devices(entry)
-    await _initialize_pets(entry)
-    await entry.runtime_data.coordinator.async_config_entry_first_refresh()
-
     entry.runtime_data.client.add_event_listener(
         "deviceEventUpdate", entry.runtime_data.event_store.on_device_event_update
     )
@@ -119,7 +120,11 @@ async def async_setup_entry(
                         subscribe=False,
                     )
 
-    await refresh_subscriptions(None)
+    try:
+        await _async_connect_and_load(entry, refresh_subscriptions)
+    except BaseException:
+        await client.disconnect()
+        raise
     entry.runtime_data.client.add_event_listener("connect", refresh_subscriptions)
     entry.runtime_data.client.add_event_listener("userUpdate", refresh_subscriptions)
     await async_setup_services(hass, entry)
@@ -143,14 +148,28 @@ def _access_token_from_reply(reply: object) -> str | None:
     return reply.get("accessToken")
 
 
+async def _async_connect_and_load(
+    entry: OnlyCatConfigEntry,
+    refresh_subscriptions: Callable[[dict | None], Awaitable[None]],
+) -> None:
+    """Connect to the API and load the initial state, mapping API errors."""
+    try:
+        await entry.runtime_data.client.connect()
+        await _initialize_devices(entry)
+        await _initialize_pets(entry)
+        await entry.runtime_data.coordinator.async_config_entry_first_refresh()
+        await refresh_subscriptions(None)
+    except OnlyCatApiClientAuthenticationError as err:
+        msg = "Invalid OnlyCat API key"
+        raise ConfigEntryAuthFailed(msg) from err
+    except OnlyCatApiClientCommunicationError as err:
+        msg = f"Unable to connect to OnlyCat gateway: {err}"
+        raise ConfigEntryNotReady(msg) from err
+
+
 async def _initialize_devices(entry: OnlyCatConfigEntry) -> None:
-    device_ids = (
-        device["deviceId"]
-        for device in await entry.runtime_data.client.send_message(
-            "getDevices", {"subscribe": True}
-        )
-    )
-    for device_id in device_ids:
+    devices = await entry.runtime_data.client.get_devices(subscribe=True)
+    for device_id in (device["deviceId"] for device in devices):
         device = Device.from_api_response(
             await entry.runtime_data.client.send_message(
                 "getDevice", {"deviceId": device_id, "subscribe": True}

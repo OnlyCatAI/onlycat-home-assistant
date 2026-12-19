@@ -361,3 +361,48 @@ async def test_older_summary_keeps_app_correction() -> None:
     await store.on_get_event_summary(_summary(1, 10))
     assert pet.location == STATE_HOME
     assert pet.location_source == "MANUAL"
+
+
+def _invalidation_update(event_id: int) -> dict:
+    """Return an eventSummaryUpdate that only marks the summary invalidated."""
+    return {
+        "deviceId": DEVICE_ID,
+        "eventId": event_id,
+        "type": "update",
+        "body": {
+            "deviceId": DEVICE_ID,
+            "eventId": event_id,
+            "invalidatedAt": "2026-12-13T09:21:31.485Z",
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_invalidation_only_update_ignored() -> None:
+    """Test that an update without subevents keeps the final summary."""
+    store, _, _, summary_listener = _store_with_pet()
+    await store.on_get_event(_event(1))
+    await store.on_get_event_summary(_summary(1, 10))
+    summary_listener.reset_mock()
+
+    await store.on_event_summary_update(_invalidation_update(1))
+    summary_listener.assert_not_awaited()
+
+    await store.run_summary_listeners(DEVICE_ID)
+    summary = summary_listener.await_args.args[0]
+    assert summary.is_final
+    assert len(summary.subevents) == 1
+
+
+@pytest.mark.asyncio
+async def test_invalidation_before_final_keeps_subevents() -> None:
+    """Test that an invalidation before the event concludes keeps the subevents."""
+    store, pet, _, summary_listener = _store_with_pet()
+    await store.on_get_event_summary(_summary(1, 10))
+    await store.on_event_summary_update(_invalidation_update(1))
+    await store.on_get_event(_event(1))
+
+    assert pet.location == STATE_NOT_HOME
+    summary = summary_listener.await_args.args[0]
+    assert summary.is_final
+    assert len(summary.subevents) == 1
