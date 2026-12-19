@@ -128,8 +128,6 @@ async def async_get_video_url(
         raise VideoUnavailableError(msg)
     entry, _ = found
     try:
-        # Without notifying the listeners: they treat the reply as the newest
-        # event of the device, which an older event picked here is not
         reply = await entry.runtime_data.client.send_message(
             "getEvent",
             {"deviceId": device_id, "eventId": event_id, "subscribe": False},
@@ -143,7 +141,6 @@ async def async_get_video_url(
     if event is None or not event.access_token:
         msg = f"OnlyCat event {event_id} has no video"
         raise VideoUnavailableError(msg)
-    # The gateway fails or holds the request until a running event has ended
     if event.frame_count is None:
         msg = f"OnlyCat event {event_id} is still being recorded"
         raise VideoUnavailableError(msg)
@@ -198,13 +195,10 @@ class OnlyCatMediaSource(MediaSource):
         if event_id == LATEST:
             event_id = await self._async_resolve_latest(device_id)
         else:
-            # Fail here rather than in the video player when it cannot play
             try:
                 await async_get_video_url(self.hass, device_id, event_id)
             except VideoUnavailableError as err:
                 raise Unresolvable(str(err)) from err
-        # Home Assistant signs this relative URL for the browser. It names the
-        # event, so a new event does not change a video that is playing.
         return PlayMedia(
             PROXY_URL.format(device_id=device_id, event_id=event_id),
             VIDEO_MIME_TYPE,
@@ -324,7 +318,6 @@ async def _async_device_events(
 ) -> list[Event]:
     """Return the recent events of a flap, newest first."""
     try:
-        # Without notifying the listeners, like getEvent above
         reply = await entry.runtime_data.client.send_message(
             "getDeviceEvents",
             {"deviceId": device.device_id, "subscribe": False},
@@ -427,6 +420,5 @@ class OnlyCatVideoView(HomeAssistantView):
             if response is None:
                 return web.Response(status=HTTPStatus.BAD_GATEWAY)
         except ConnectionResetError:
-            # The browser stopped loading, for example to seek
             pass
         return response
