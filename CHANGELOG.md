@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.2.0
+### Breaking changes
+- The "Last activity video" camera no longer supports Home Assistant's stream feature, as the event video is a finished recording and not a live stream. `camera.play_stream` and `camera.record` do not work for it anymore and it no longer offers a stream source to other integrations. The video plays as MJPEG instead.
+### Changes
+- Fix the "Last activity video" camera becoming unavailable after a few seconds and restarting in a loop (https://github.com/OnlyCatAI/onlycat-home-assistant/issues/240). The video now plays once, at its own frame rate.
+- The camera shows the preview image while the event is still running or when the video is not available.
+
 ## v2.1.0
 ### Breaking changes
 - Pet tracker entity IDs change from `device_tracker.<rfid>_tracker` to `device_tracker.onlycat_<rfid>`, as IDs starting with a number cause problems. Existing trackers are renamed automatically and keep their settings and history. Automations, scripts and dashboards using the old IDs must be updated. Entity IDs you changed yourself are not touched.
