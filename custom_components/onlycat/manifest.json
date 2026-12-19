@@ -6,7 +6,7 @@
   ],
   "config_flow": true,
   "dependencies": [
-    "stream"
+    "http"
   ],
   "documentation": "https://github.com/OnlyCatAI/onlycat-home-assistant",
   "iot_class": "cloud_push",

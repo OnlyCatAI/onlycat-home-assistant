@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -172,3 +172,24 @@ def test_tracker_entity_id_update(
     entry = SimpleNamespace(domain=domain, unique_id=unique_id, entity_id=entity_id)
 
     assert _tracker_entity_id_update(entity_registry, entry) == expected
+
+
+def test_remove_camera_entities() -> None:
+    """The cameras of earlier versions are removed, other entities are kept."""
+    from custom_components.onlycat import _remove_camera_entities  # noqa: PLC0415
+
+    entries = [
+        SimpleNamespace(domain="camera", entity_id="camera.oc_1_last_activity_video"),
+        SimpleNamespace(domain="image", entity_id="image.oc_1_last_activity_image"),
+    ]
+    registry = MagicMock()
+    with (
+        patch("custom_components.onlycat.er.async_get", return_value=registry),
+        patch(
+            "custom_components.onlycat.er.async_entries_for_config_entry",
+            return_value=entries,
+        ),
+    ):
+        _remove_camera_entities(MagicMock(), SimpleNamespace(entry_id="entry"))
+
+    registry.async_remove.assert_called_once_with("camera.oc_1_last_activity_video")

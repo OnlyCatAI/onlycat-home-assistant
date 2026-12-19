@@ -14,7 +14,7 @@ HomeAssistant integration for [OnlyCat](https://www.onlycat.com/) flaps.
    * 🔐 Lock state
    * 👤 Human detection
    * ⚠️ Device errors
-   * 🎥 Last activity video and image
+   * 🎥 Last activity image, and event videos in the media browser
 * 🚪 Manage the active door policy manually or using automations
 * 📋 View and change door policy information via sensors and the `update_device_policy` service
 * 🔄 Control your flap remotely using reboot and remote unlock buttons
