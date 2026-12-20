@@ -26,6 +26,7 @@ from .coordinator import OnlyCatDataUpdateCoordinator
 from .data.__init__ import OnlyCatConfigEntry, OnlyCatData
 from .data.device import Device
 from .data.event_store import EventStore
+from .media_source import async_register_video_view
 from .services import async_setup_services
 
 if TYPE_CHECKING:
@@ -40,7 +41,6 @@ PLATFORMS: list[Platform] = [
     Platform.BUTTON,
     Platform.SENSOR,
     Platform.IMAGE,
-    Platform.CAMERA,
 ]
 _LOGGER = logging.getLogger(__name__)
 TRACKER_RENAME_VERSION = 4
@@ -128,6 +128,8 @@ async def async_setup_entry(
     entry.runtime_data.client.add_event_listener("connect", refresh_subscriptions)
     entry.runtime_data.client.add_event_listener("userUpdate", refresh_subscriptions)
     await async_setup_services(hass, entry)
+    async_register_video_view(hass)
+    _remove_camera_entities(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     for device in entry.runtime_data.devices:
         await entry.runtime_data.event_store.run_event_listeners(device.device_id)
@@ -234,6 +236,21 @@ async def async_reload_entry(
 ) -> None:
     """Reload config entry."""
     await hass.config_entries.async_reload(entry.entry_id)
+
+
+def _remove_camera_entities(hass: HomeAssistant, entry: OnlyCatConfigEntry) -> None:
+    """
+    Remove the "Last activity video" cameras of earlier versions.
+
+    The event videos are in the OnlyCat media source now, and the latest still
+    is the "Last activity image" entity.
+    """
+    entity_registry = er.async_get(hass)
+    for registry_entry in er.async_entries_for_config_entry(
+        entity_registry, entry.entry_id
+    ):
+        if registry_entry.domain == "camera":
+            entity_registry.async_remove(registry_entry.entity_id)
 
 
 def _tracker_entity_id_update(

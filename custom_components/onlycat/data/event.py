@@ -116,6 +116,15 @@ class Event:
             rfid_codes=api_event.get("rfidCodes") or [],
         )
 
+    @property
+    def thumbnail_frame(self) -> int:
+        """Return the index of the frame that best represents the event."""
+        if self.poster_frame_index is not None:
+            return self.poster_frame_index
+        if self.frame_count is not None:
+            return self.frame_count // 2
+        return 1
+
     def update_from(self, updated_event: Event) -> None:
         """Update the event with data from another event instance."""
         if updated_event is None:
