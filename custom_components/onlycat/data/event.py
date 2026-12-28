@@ -86,6 +86,7 @@ class Event:
     frame_count: int | None = None
     event_trigger_source: EventTriggerSource | None = EventTriggerSource.UNKNOWN
     event_classification: EventClassification | None = EventClassification.UNKNOWN
+    event_manual_classification: EventClassification | None = None
     poster_frame_index: int | None = None
     access_token: str | None = None
     rfid_codes: list[str] | None = None
@@ -98,6 +99,7 @@ class Event:
         timestamp = api_event.get("timestamp")
         trigger_source = api_event.get("eventTriggerSource")
         classification = api_event.get("eventClassification")
+        manual_classification = api_event.get("eventManualClassification")
 
         return cls(
             global_id=api_event.get("globalId"),
@@ -111,10 +113,20 @@ class Event:
             event_classification=EventClassification(int(classification))
             if classification
             else None,
+            event_manual_classification=EventClassification(int(manual_classification))
+            if manual_classification is not None
+            else None,
             poster_frame_index=api_event.get("posterFrameIndex"),
             access_token=api_event.get("accessToken"),
             rfid_codes=api_event.get("rfidCodes") or [],
         )
+
+    @property
+    def effective_classification(self) -> EventClassification | None:
+        """Return the correction made in the OnlyCat app, or the classification."""
+        if self.event_manual_classification is not None:
+            return self.event_manual_classification
+        return self.event_classification
 
     @property
     def thumbnail_frame(self) -> int:

@@ -14,7 +14,7 @@ HomeAssistant integration for [OnlyCat](https://www.onlycat.com/) flaps.
    * 🔐 Lock state
    * 👤 Human detection
    * ⚠️ Device errors
-   * 🎥 Last activity image, and event videos in the media browser
+   * 🎥 Last activity image, and event videos in the media browser and on dashboards
 * 🚪 Manage the active door policy manually or using automations
 * 📋 View and change door policy information via sensors and the `update_device_policy` service
 * 🔄 Control your flap remotely using reboot and remote unlock buttons
@@ -47,6 +47,28 @@ Common automation ideas enabled by this integration include:
 2. Search for "OnlyCat"
 3. Enter your configuration:
    * **API Key**: Enable Developer Mode in the OnlyCat app under Account, open API Keys, and create a key for Home Assistant.
+
+## Video card
+
+The integration comes with a dashboard card for the videos of the flap events. Edit a dashboard, select
+`Add card` and search for "OnlyCat Videos". The videos can be filtered by contraband, human activity,
+unknown animals, blocked visits and events starred in the OnlyCat app.
+
+All options are available in the visual editor:
+
+| Option      | Description                                                                                                                    | Default    |
+|-------------|--------------------------------------------------------------------------------------------------------------------------------|------------|
+| `title`     | Title of the card                                                                                                              | `Cat flap` |
+| `start`     | When the card opens: `click` (open a video only when it is clicked), `latest` (show the newest video) or `autoplay` (play it) | `latest`   |
+| `height`    | Height of the list in pixels                                                                                                   | `480`      |
+| `device_id` | The flap, if you have several                                                                                                  | first flap |
+
+```yaml
+type: custom:onlycat-video-card
+start: autoplay
+```
+
+The "Blocked" filter looks at the 50 newest events, and at all events with contraband or unknown animals.
 
 ## Limitations
 

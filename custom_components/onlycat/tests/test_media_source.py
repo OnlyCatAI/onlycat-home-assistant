@@ -1,18 +1,23 @@
 """Tests of the OnlyCat media source and video proxy."""
 
+from collections.abc import Generator
 from http import HTTPStatus
 from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.components.media_player import MediaClass, SearchMediaQuery
 from homeassistant.components.media_source import MediaSourceItem, Unresolvable
 
+from custom_components.onlycat.api import OnlyCatApiClientCommunicationError
 from custom_components.onlycat.data.device import Device
 from custom_components.onlycat.data.pet import Pet
 from custom_components.onlycat.media_source import (
+    DATA_SUMMARIES,
     DATA_VIDEO_URLS,
     OnlyCatMediaSource,
     OnlyCatVideoView,
+    websocket_videos,
 )
 
 DEVICE_ID = "OC-00000000001"
@@ -39,13 +44,24 @@ FINISHED_EVENT = {
 RUNNING_EVENT = {"deviceId": DEVICE_ID, "eventId": 2, "accessToken": "token"}
 
 
+@pytest.fixture(autouse=True)
+def translations() -> Generator[AsyncMock]:
+    """Answer with no translations, which leaves the English labels."""
+    with patch(
+        "custom_components.onlycat.media_source.async_get_translations",
+        new_callable=AsyncMock,
+        return_value={},
+    ) as mock:
+        yield mock
+
+
 def make_hass(replies: dict[str, Any]) -> MagicMock:
     """Return hass with one loaded entry whose API answers with replies."""
     client = MagicMock()
 
     def reply(event: str, data: dict, **_: object) -> Any:
         """Answer with the reply of the event, or of the requested event ID."""
-        answer = replies[event]
+        answer = replies.get(event) if event == "getEvents" else replies[event]
         return answer(data) if callable(answer) else answer
 
     client.send_message = AsyncMock(side_effect=reply)
@@ -61,6 +77,12 @@ def make_hass(replies: dict[str, Any]) -> MagicMock:
     hass.data = {}
     hass.config_entries.async_loaded_entries.return_value = [entry]
     return hass
+
+
+def get_send_message(hass: MagicMock) -> AsyncMock:
+    """Return the mocked send_message of the API client."""
+    entry = hass.config_entries.async_loaded_entries.return_value[0]
+    return entry.runtime_data.client.send_message
 
 
 def item(hass: MagicMock, identifier: str) -> MediaSourceItem:
@@ -81,7 +103,7 @@ async def test_browse_lists_the_flaps() -> None:
 @pytest.mark.asyncio
 async def test_browse_lists_events_newest_first() -> None:
     """A flap lists its events newest first, with thumbnail and pets."""
-    hass = make_hass({"getDeviceEvents": DEVICE_EVENTS})
+    hass = make_hass({"getDeviceEvents": DEVICE_EVENTS, "getEventSummary": None})
     result = await OnlyCatMediaSource(hass).async_browse_media(item(hass, DEVICE_ID))
 
     latest, newest, oldest = result.children
@@ -95,13 +117,125 @@ async def test_browse_lists_events_newest_first() -> None:
     assert "Clear" in newest.title
     assert newest.thumbnail.endswith(f"/{DEVICE_ID}/2/7")
     # The listeners must not see old events as the newest event of the flap
-    hass.config_entries.async_loaded_entries.return_value[
-        0
-    ].runtime_data.client.send_message.assert_awaited_once_with(
+    send_message = get_send_message(hass)
+    send_message.assert_any_await(
         "getDeviceEvents",
         {"deviceId": DEVICE_ID, "subscribe": False},
         notify_listeners=False,
     )
+    for call in send_message.await_args_list:
+        assert call.args[1]["subscribe"] is False
+        assert call.kwargs == {"notify_listeners": False}
+
+
+def flap_event(classification: int, rfid_codes: list[str]) -> dict[str, Any]:
+    """Return a finished event of the event list."""
+    return {
+        "deviceId": DEVICE_ID,
+        "eventId": 3,
+        "timestamp": "2026-12-20T10:00:00Z",
+        "frameCount": 40,
+        "eventClassification": classification,
+        "eventTriggerSource": 3,
+        "rfidCodes": rfid_codes,
+    }
+
+
+def summary(action: str, rfid_code: str | None, frames: int = 40) -> dict[str, Any]:
+    """Return an event summary with one inward subevent."""
+    return {
+        "deviceId": DEVICE_ID,
+        "eventId": 3,
+        "processedFrameCount": frames,
+        "subevents": [{"action": action, "direction": "INWARD", "rfidCode": rfid_code}],
+    }
+
+
+async def browse_title(hass: MagicMock) -> str:
+    """Return the title of the newest event, without its time."""
+    result = await OnlyCatMediaSource(hass).async_browse_media(item(hass, DEVICE_ID))
+    return result.children[1].title.partition(" · ")[2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("event", "event_summary", "title"),
+    [
+        (flap_event(1, ["123"]), summary("TRANSIT", "123"), "Mittens · Clear"),
+        (flap_event(4, []), summary("PEEK", None), "Human activity"),
+        (
+            flap_event(3, ["123"]),
+            summary("DENY", "123"),
+            "Mittens · Contraband · Blocked",
+        ),
+        (flap_event(0, []), summary("DENY", None), "Unknown animal · Blocked"),
+        (flap_event(0, []), summary("PEEK", None), "Unknown animal"),
+        (
+            flap_event(0, ["999"]),
+            summary("DENY", "999"),
+            "999 · Unknown animal · Blocked",
+        ),
+        (flap_event(1, ["752", "123"]), None, "Mittens · Clear"),
+        ({**flap_event(0, []), "eventTriggerSource": 2}, None, ""),
+        (
+            {**flap_event(1, ["123"]), "eventManualClassification": 3},
+            None,
+            "Mittens · Contraband",
+        ),
+        ({**flap_event(3, ["123"]), "eventManualClassification": 0}, None, "Mittens"),
+        (flap_event(3, ["123"]), None, "Mittens · Contraband"),
+    ],
+)
+async def test_titles_name_what_can_be_filtered(
+    event: dict[str, Any], event_summary: dict[str, Any] | None, title: str
+) -> None:
+    """The titles name human activity, contraband, strangers and blocked visits."""
+    hass = make_hass({"getDeviceEvents": [event], "getEventSummary": event_summary})
+
+    assert await browse_title(hass) == title
+
+
+@pytest.mark.asyncio
+async def test_titles_are_translated(translations: AsyncMock) -> None:
+    """The labels are in the language of Home Assistant."""
+    translations.return_value = {
+        "component.onlycat.common.media_human_activity": "Menschliche Aktivität"
+    }
+    hass = make_hass({"getDeviceEvents": [flap_event(4, [])], "getEventSummary": None})
+
+    assert await browse_title(hass) == "Menschliche Aktivität"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("frames", "requests"), [(40, 1), (20, 2)])
+async def test_only_final_summaries_are_cached(frames: int, requests: int) -> None:
+    """A final summary is requested once, a provisional one every time."""
+    hass = make_hass(
+        {
+            "getDeviceEvents": [flap_event(0, [])],
+            "getEventSummary": summary("DENY", None, frames),
+        }
+    )
+    await browse_title(hass)
+    await browse_title(hass)
+
+    calls = [call.args[0] for call in get_send_message(hass).await_args_list]
+    assert calls.count("getEventSummary") == requests
+
+
+@pytest.mark.asyncio
+async def test_browse_works_without_summaries() -> None:
+    """Events are still listed when their summaries cannot be loaded."""
+
+    def fail(_: dict) -> None:
+        raise OnlyCatApiClientCommunicationError
+
+    hass = make_hass(
+        {"getDeviceEvents": [flap_event(3, ["123"])], "getEventSummary": fail}
+    )
+
+    assert await browse_title(hass) == "Mittens · Contraband"
+    assert not hass.data[DATA_SUMMARIES]
 
 
 @pytest.mark.asyncio
@@ -185,6 +319,143 @@ async def test_latest_fails_without_a_playable_event(
     hass = make_hass(replies)
     with pytest.raises(Unresolvable):
         await OnlyCatMediaSource(hass).async_resolve_media(item(hass, identifier))
+
+
+def make_history(count: int) -> tuple[MagicMock, list[dict[str, Any]]]:
+    """Return hass with an API that pages through events, and the events."""
+    events = [
+        {**flap_event(1, ["123"]), "eventId": number, "globalId": 1000 + number}
+        for number in range(1, count + 1)
+    ]
+
+    def get_page(data: dict) -> list[dict[str, Any]]:
+        before = data.get("beforeGlobalId", 1_000_000)
+        return [e for e in reversed(events) if e["globalId"] < before][:50]
+
+    def get_summary(data: dict) -> dict[str, Any]:
+        event = next(e for e in events if e["eventId"] == data["eventId"])
+        action = "TRANSIT" if event["rfidCodes"] else "DENY"
+        return {**summary(action, None), "eventId": data["eventId"]}
+
+    hass = make_hass({"getDeviceEvents": get_page, "getEventSummary": get_summary})
+    return hass, events
+
+
+async def search(hass: MagicMock, query: str, **kwargs: Any) -> list[str]:
+    """Return the event IDs of the search results."""
+    result = await OnlyCatMediaSource(hass).async_search_media(
+        item(hass, DEVICE_ID), SearchMediaQuery(search_query=query, **kwargs)
+    )
+    return [media.identifier.partition("/")[2] for media in result.result]
+
+
+@pytest.mark.asyncio
+async def test_search_finds_events_beyond_the_first_page() -> None:
+    """All pages of events are searched, for every word of the query."""
+    hass, events = make_history(170)
+    events[4]["eventClassification"] = 4
+    events[9].update(eventClassification=0, rfidCodes=[])
+
+    assert await search(hass, "human ACTIVITY") == ["5"]
+    assert await search(hass, "unknown animal") == ["10"]
+    assert await search(hass, "blocked") == ["10"]
+    assert await search(hass, "contraband") == []
+    assert await search(hass, " ") == []
+    assert await search(hass, "human", media_filter_classes=[MediaClass.MUSIC]) == []
+
+
+@pytest.mark.asyncio
+async def test_search_loads_only_new_events_after_the_first_time() -> None:
+    """The history is kept, and new events are added to it."""
+    hass, events = make_history(170)
+    with patch("custom_components.onlycat.media_source.HISTORY_FRESH", 0):
+        await search(hass, "human")
+        send_message = get_send_message(hass)
+        send_message.reset_mock()
+        events.append({**flap_event(4, []), "eventId": 171, "globalId": 1171})
+
+        assert await search(hass, "human") == ["171"]
+    calls = [call.args[0] for call in send_message.await_args_list]
+    assert calls.count("getDeviceEvents") == 1
+
+
+@pytest.mark.asyncio
+async def test_starred_events_can_be_searched() -> None:
+    """Events starred in the OnlyCat app are labelled, those of other flaps not."""
+    starred = [
+        {**flap_event(1, ["123"]), "globalId": 1},
+        {**flap_event(1, []), "eventId": 4, "deviceId": "OC-2", "globalId": 2},
+    ]
+    hass = make_hass(
+        {
+            "getDeviceEvents": [flap_event(1, ["123"])],
+            "getEventSummary": None,
+            "getEvents": starred,
+        }
+    )
+
+    assert await browse_title(hass) == "Mittens · Clear · Starred"
+    assert await search(hass, "starred") == ["3"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identifier", ["", f"{DEVICE_ID}/2", "OC-99999999999"])
+async def test_only_flaps_can_be_searched(identifier: str) -> None:
+    """The list of flaps, single events and unknown flaps cannot be searched."""
+    hass = make_hass({})
+    with pytest.raises(Unresolvable):
+        await OnlyCatMediaSource(hass).async_search_media(
+            item(hass, identifier), SearchMediaQuery(search_query="human")
+        )
+
+
+async def get_page(hass: MagicMock, **msg: Any) -> dict[str, Any]:
+    """Return the result of the videos command."""
+    connection = MagicMock()
+    await websocket_videos.__wrapped__(hass, connection, {"id": 1, "limit": 30, **msg})
+    connection.send_error.assert_not_called()
+    return connection.send_result.call_args.args[1]
+
+
+@pytest.mark.asyncio
+async def test_videos_are_paged_without_gaps() -> None:
+    """All videos are reached page by page, also when a new event arrives."""
+    hass, events = make_history(70)
+    page = await get_page(hass)
+    ids = [video["event_id"] for video in page["videos"]]
+    assert page["total"] == len(events)
+    assert page["device_id"] == DEVICE_ID
+    events.append({**flap_event(1, ["123"]), "eventId": 71, "globalId": 1071})
+    with patch("custom_components.onlycat.media_source.HISTORY_FRESH", 0):
+        while page["has_more"]:
+            page = await get_page(hass, after_event_id=ids[-1])
+            ids += [video["event_id"] for video in page["videos"]]
+
+    assert sorted(ids) == list(range(1, 71))
+
+
+@pytest.mark.asyncio
+async def test_videos_are_filtered_by_label() -> None:
+    """A label selects its events, and the total counts only those."""
+    hass, events = make_history(170)
+    for index in range(0, 80, 2):
+        events[index]["eventClassification"] = 4
+    page = await get_page(hass, label="human_activity")
+
+    assert page["total"] == len(range(0, 80, 2))
+    assert page["has_more"]
+    assert all("Human activity" in video["title"] for video in page["videos"])
+
+
+@pytest.mark.asyncio
+async def test_videos_of_an_unknown_flap() -> None:
+    """An unknown flap answers with an error."""
+    connection = MagicMock()
+    await websocket_videos.__wrapped__(
+        make_hass({}), connection, {"id": 1, "limit": 30, "device_id": "OC-2"}
+    )
+
+    assert connection.send_error.call_args.args[1] == "not_found"
 
 
 class FakeUpstream:

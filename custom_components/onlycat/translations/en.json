@@ -1,4 +1,14 @@
 {
+    "common": {
+        "media_clear": "Clear",
+        "media_suspicious": "Suspicious",
+        "media_contraband": "Contraband",
+        "media_human_activity": "Human activity",
+        "media_remote_unlock": "Remote unlock",
+        "media_unknown_animal": "Unknown animal",
+        "media_blocked": "Blocked",
+        "media_starred": "Starred"
+    },
     "config": {
         "step": {
             "user": {

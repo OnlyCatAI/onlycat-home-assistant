@@ -1,4 +1,14 @@
 {
+    "common": {
+        "media_clear": "Unauffällig",
+        "media_suspicious": "Verdächtig",
+        "media_contraband": "Beute",
+        "media_human_activity": "Menschliche Aktivität",
+        "media_remote_unlock": "Fernentriegelung",
+        "media_unknown_animal": "Fremdes Tier",
+        "media_blocked": "Blockiert",
+        "media_starred": "Gemerkt"
+    },
     "config": {
         "step": {
             "user": {
