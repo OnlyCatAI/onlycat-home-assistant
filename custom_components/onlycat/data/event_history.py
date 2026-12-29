@@ -61,6 +61,14 @@ def newest_first(events: Iterable[Event]) -> list[Event]:
     )
 
 
+def is_old(event: Event) -> bool:
+    """Return whether the summary of an event is not expected to change."""
+    # Only some very old events have no time
+    return event.frame_count is not None and (
+        event.timestamp is None or datetime.now(UTC) - event.timestamp > SUMMARY_SETTLED
+    )
+
+
 @dataclass
 class _Page:
     """A page of the event list of the API."""
@@ -502,6 +510,16 @@ class EventHistory:
                 raise reply
         return result
 
+    def settled_summary(self, event: Event) -> tuple[bool, EventSummary | None]:
+        """Return whether the summary of an event is known and stays so, and it."""
+        if event.event_id not in self._summaries:
+            return False, None
+        summary = self._summaries[event.event_id]
+        is_settled = is_old(event) or (
+            summary is not None and summary.is_final_for(event)
+        )
+        return is_settled, summary
+
     async def _async_request_summary(self, event: Event) -> EventSummary | None:
         """Load a summary, and keep it unless it can still change."""
         reply = await self._api_client.send_message(
@@ -519,12 +537,7 @@ class EventHistory:
         summary = (
             EventSummary.from_api_response(reply) if isinstance(reply, dict) else None
         )
-        # Only some very old events have no time
-        settled = event.frame_count is not None and (
-            event.timestamp is None
-            or datetime.now(UTC) - event.timestamp > SUMMARY_SETTLED
-        )
-        if settled or (summary is not None and summary.is_final_for(event)):
+        if is_old(event) or (summary is not None and summary.is_final_for(event)):
             self._summaries[event.event_id] = summary
             self._settled.add(event.event_id)
             self._changed()
