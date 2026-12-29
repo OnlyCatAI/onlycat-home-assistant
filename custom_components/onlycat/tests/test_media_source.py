@@ -1,6 +1,7 @@
 """Tests of the OnlyCat media source and video proxy."""
 
 from collections.abc import Generator
+from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -11,10 +12,11 @@ from homeassistant.components.media_source import MediaSourceItem, Unresolvable
 
 from custom_components.onlycat.api import OnlyCatApiClientCommunicationError
 from custom_components.onlycat.data.device import Device
+from custom_components.onlycat.data.event_store import EventStore
 from custom_components.onlycat.data.pet import Pet
 from custom_components.onlycat.media_source import (
-    DATA_SUMMARIES,
     DATA_VIDEO_URLS,
+    LABELS,
     OnlyCatMediaSource,
     OnlyCatVideoView,
     websocket_videos,
@@ -65,10 +67,10 @@ def make_hass(replies: dict[str, Any]) -> MagicMock:
         return answer(data) if callable(answer) else answer
 
     client.send_message = AsyncMock(side_effect=reply)
-    event_store = MagicMock()
-    event_store.get_pets.return_value = [
+    event_store = EventStore(client)
+    event_store.add_pet(
         Pet(rfid_code="123", location="home", last_seen=None, label="Mittens")
-    ]
+    )
     entry = MagicMock()
     entry.runtime_data.client = client
     entry.runtime_data.event_store = event_store
@@ -207,12 +209,18 @@ async def test_titles_are_translated(translations: AsyncMock) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("frames", "requests"), [(40, 1), (20, 2)])
-async def test_only_final_summaries_are_cached(frames: int, requests: int) -> None:
-    """A final summary is requested once, a provisional one every time."""
+@pytest.mark.parametrize(
+    ("frames", "age", "requests"),
+    [(40, timedelta(0), 1), (20, timedelta(0), 2), (20, timedelta(hours=2), 1)],
+)
+async def test_summaries_that_can_change_are_not_cached(
+    frames: int, age: timedelta, requests: int
+) -> None:
+    """Only the provisional summary of a new event is requested every time."""
+    timestamp = (datetime.now(UTC) - age).isoformat()
     hass = make_hass(
         {
-            "getDeviceEvents": [flap_event(0, [])],
+            "getDeviceEvents": [{**flap_event(0, []), "timestamp": timestamp}],
             "getEventSummary": summary("DENY", None, frames),
         }
     )
@@ -235,7 +243,9 @@ async def test_browse_works_without_summaries() -> None:
     )
 
     assert await browse_title(hass) == "Mittens · Contraband"
-    assert not hass.data[DATA_SUMMARIES]
+    assert await browse_title(hass) == "Mittens · Contraband"
+    calls = [call.args[0] for call in get_send_message(hass).await_args_list]
+    assert calls.count("getEventSummary") == len(["first try", "second try"])
 
 
 @pytest.mark.asyncio
@@ -341,6 +351,16 @@ def make_history(count: int) -> tuple[MagicMock, list[dict[str, Any]]]:
     return hass, events
 
 
+async def push_event(hass: MagicMock, event: dict[str, Any]) -> None:
+    """Hand an event, and its summary, to the event store like OnlyCat does."""
+    entry = hass.config_entries.async_loaded_entries.return_value[0]
+    store = entry.runtime_data.event_store
+    await store.on_get_event(event)
+    await store.on_get_event_summary(
+        {**summary("PEEK", None), "eventId": event["eventId"]}
+    )
+
+
 async def search(hass: MagicMock, query: str, **kwargs: Any) -> list[str]:
     """Return the event IDs of the search results."""
     result = await OnlyCatMediaSource(hass).async_search_media(
@@ -365,18 +385,30 @@ async def test_search_finds_events_beyond_the_first_page() -> None:
 
 
 @pytest.mark.asyncio
-async def test_search_loads_only_new_events_after_the_first_time() -> None:
-    """The history is kept, and new events are added to it."""
-    hass, events = make_history(170)
-    with patch("custom_components.onlycat.media_source.HISTORY_FRESH", 0):
-        await search(hass, "human")
-        send_message = get_send_message(hass)
-        send_message.reset_mock()
-        events.append({**flap_event(4, []), "eventId": 171, "globalId": 1171})
+async def test_pushed_events_are_found_without_a_request() -> None:
+    """The history is loaded once, and new events are added when pushed."""
+    hass, _ = make_history(170)
+    assert await search(hass, "human") == []
+    send_message = get_send_message(hass)
+    send_message.reset_mock()
+    await push_event(hass, {**flap_event(4, []), "eventId": 171})
 
-        assert await search(hass, "human") == ["171"]
-    calls = [call.args[0] for call in send_message.await_args_list]
-    assert calls.count("getDeviceEvents") == 1
+    assert await search(hass, "human") == ["171"]
+    send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_reloading_the_card_sends_no_requests() -> None:
+    """All filters of the card are answered from memory after the first time."""
+    hass, _ = make_history(170)
+    get_send_message(hass).reset_mock()
+    first = [await get_page(hass), *[await get_page(hass, label=x) for x in LABELS]]
+    assert get_send_message(hass).await_count > 0
+    get_send_message(hass).reset_mock()
+    again = [await get_page(hass), *[await get_page(hass, label=x) for x in LABELS]]
+
+    assert again == first
+    get_send_message(hass).assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -425,11 +457,11 @@ async def test_videos_are_paged_without_gaps() -> None:
     ids = [video["event_id"] for video in page["videos"]]
     assert page["total"] == len(events)
     assert page["device_id"] == DEVICE_ID
-    events.append({**flap_event(1, ["123"]), "eventId": 71, "globalId": 1071})
-    with patch("custom_components.onlycat.media_source.HISTORY_FRESH", 0):
-        while page["has_more"]:
-            page = await get_page(hass, after_event_id=ids[-1])
-            ids += [video["event_id"] for video in page["videos"]]
+    await push_event(hass, {**flap_event(1, ["123"]), "eventId": 71})
+    while page["has_more"]:
+        page = await get_page(hass, after_event_id=ids[-1])
+        ids += [video["event_id"] for video in page["videos"]]
+        assert page["total"] == len(events) + 1
 
     assert sorted(ids) == list(range(1, 71))
 

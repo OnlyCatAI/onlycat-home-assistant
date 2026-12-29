@@ -85,6 +85,8 @@ async def async_setup_entry(
 
     async def refresh_subscriptions(args: dict | None = None) -> None:
         _LOGGER.debug("Refreshing subscriptions, caused by event: %s", args)
+        # Events may have been missed until the subscriptions are renewed
+        entry.runtime_data.event_store.mark_histories_stale()
         for device in entry.runtime_data.devices:
             await entry.runtime_data.client.send_message(
                 "getDevice", {"deviceId": device.device_id, "subscribe": True}
@@ -120,6 +122,7 @@ async def async_setup_entry(
                         access_token,
                         subscribe=False,
                     )
+        entry.runtime_data.event_store.mark_histories_stale()
 
     try:
         await _async_connect_and_load(entry, refresh_subscriptions)

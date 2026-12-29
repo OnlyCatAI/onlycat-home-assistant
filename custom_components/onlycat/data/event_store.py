@@ -11,6 +11,7 @@ from custom_components.onlycat.data.pet import Pet
 
 from .const import ONLYCAT_LOCATION_INSIDE, ONLYCAT_LOCATION_OUTSIDE
 from .event import Event, EventUpdate
+from .event_history import EventHistory
 from .event_summary import EventSummary
 
 _LOGGER = logging.getLogger(__name__)
@@ -28,8 +29,20 @@ class EventStore:
         self._current_summaries: dict[str, EventSummary] = {}
         self._applied_summaries: dict[str, int] = {}
         self._current_images: dict[str, tuple[int, bytes | None]] = {}
+        self._histories: dict[str, EventHistory] = {}
         self._pets: dict[str, Pet] = {}
         self._api_client: OnlyCatApiClient = api_client
+
+    def get_history(self, device_id: str) -> EventHistory:
+        """Return the event history of a device."""
+        if device_id not in self._histories:
+            self._histories[device_id] = EventHistory(self._api_client, device_id)
+        return self._histories[device_id]
+
+    def mark_histories_stale(self) -> None:
+        """Let all histories look for events that were missed."""
+        for history in self._histories.values():
+            history.mark_stale()
 
     async def send_get_event_message(
         self,
@@ -107,6 +120,8 @@ class EventStore:
         event = Event.from_api_response(data) if isinstance(data, dict) else data
         if not event:
             return
+        if event.device_id is not None:
+            self.get_history(event.device_id).add_event(event)
         if event.device_id not in self._current_events:
             self._current_events[event.device_id] = event
         if self._current_events[event.device_id].event_id != event.event_id:
@@ -201,6 +216,7 @@ class EventStore:
         summary = EventSummary.from_api_response(data)
         if not summary:
             return
+        self.get_history(summary.device_id).add_summary(summary)
         current = self._current_summaries.get(summary.device_id)
         if current is not None and summary.event_id < current.event_id:
             _LOGGER.debug(

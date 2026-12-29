@@ -7,6 +7,7 @@
 - Add an OnlyCat media source: the videos of the recent events of each flap can be played in full, with seeking, from the media browser, and sent to media players with `media-source://onlycat/<device_id>/<event_id>`. `media-source://onlycat/<device_id>/latest` always plays the newest finished event of a flap, for example from a dashboard button or an automation. The videos are passed through Home Assistant, so the access tokens of the events are not exposed to the browser.
 - All event videos of a flap can be searched in the media browser (with Home Assistant 2026.8 or later). Their titles name human activity, contraband, unknown animals, blocked visits and events starred in the OnlyCat app, in the language of Home Assistant. Corrections of the classification made in the app are used.
 - Add the dashboard card "OnlyCat Videos" (`custom:onlycat-video-card`). It plays the event videos and filters them by contraband, human activity, unknown animals, blocked visits and starred events. The integration provides the card, no dashboard resource has to be added. The card loads all videos page by page while scrolling, with the new WebSocket command `onlycat/videos`.
+- The events of a flap are kept in the event store for the card and the search. They are loaded once after a start, when they are first needed, and then kept up to date by the events OnlyCat pushes. Showing or reloading the card normally sends no API requests. Stars, and corrections of the newest events, are looked up at most once an hour, and all events once a day.
 
 ## v2.1.0
 ### Breaking changes

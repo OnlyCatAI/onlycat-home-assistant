@@ -12,12 +12,9 @@ in Home Assistant.
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -46,15 +43,14 @@ from homeassistant.util import dt as dt_util
 from .api import OnlyCatApiClientError
 from .const import DOMAIN
 from .data.event import Event, EventClassification, EventTriggerSource
-from .data.event_summary import EventSummary, SubEventAction
+from .data.event_summary import SubEventAction
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
     from homeassistant.core import HomeAssistant
 
     from .data.__init__ import OnlyCatConfigEntry
     from .data.device import Device
+    from .data.event_summary import EventSummary
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -67,22 +63,12 @@ MAX_EVENTS = 50
 # Media sources can be searched since Home Assistant 2026.8
 SEARCH_SUPPORTED = hasattr(MediaSource, "async_search_media")
 MAX_SEARCH_RESULTS = 200
-MAX_HISTORY_PAGES = 400
-MAX_STARRED_PAGES = 10
-# Seconds until new events are looked up, and until all events are loaded again
-HISTORY_FRESH = 5
-HISTORY_RELOAD = 3600
 # Newest events tried for "latest": the newest one may still be recording
 LATEST_CANDIDATES = 3
 LATEST: Final = "latest"
 MAX_CACHED_URLS = 32
-MAX_CACHED_SUMMARIES = 2000
-MAX_PARALLEL_SUMMARIES = 10
-SUMMARY_TIMEOUT = 10
 CHUNK_SIZE = 64 * 1024
 DATA_VIDEO_URLS = f"{DOMAIN}_video_urls"
-DATA_HISTORY = f"{DOMAIN}_media_history"
-DATA_SUMMARIES = f"{DOMAIN}_media_summaries"
 DATA_VIEW_REGISTERED = f"{DOMAIN}_video_view_registered"
 
 # Headers of the gateway response that the browser needs to play and seek
@@ -251,7 +237,7 @@ class OnlyCatMediaSource(MediaSource):
         if (found := _find_device(self.hass, device_id)) is None:
             msg = f"Unknown OnlyCat device {device_id}"
             raise Unresolvable(msg)
-        events = await _async_device_events(*found)
+        events = await _async_recent_events(*found)
         reason = f"OnlyCat device {device_id} has no events"
         for event in events[:LATEST_CANDIDATES]:
             try:
@@ -307,7 +293,7 @@ class OnlyCatMediaSource(MediaSource):
         self, entry: OnlyCatConfigEntry, device: Device
     ) -> BrowseMediaSource:
         """Return the latest video and the most recent events of a flap."""
-        events = (await _async_device_events(entry, device))[:MAX_EVENTS]
+        events = (await _async_recent_events(entry, device))[:MAX_EVENTS]
         titles = await _async_titles(self.hass, entry, device)
         await titles.async_load_summaries(events)
         children = [
@@ -374,7 +360,13 @@ async def _async_find_events(
     hass: HomeAssistant, entry: OnlyCatConfigEntry, device: Device, words: list[str]
 ) -> tuple[_Titles, list[Event]]:
     """Return the events with all words in their title, newest first."""
-    events = await _async_history(hass, entry, device)
+    try:
+        events = await entry.runtime_data.event_store.get_history(
+            device.device_id
+        ).async_events()
+    except OnlyCatApiClientError as err:
+        msg = f"Cannot get the events of {device.device_id}: {err}"
+        raise Unresolvable(msg) from err
     titles = await _async_titles(hass, entry, device)
     if any(word in titles.labels["blocked"].casefold() for word in words):
         # Loading the summaries of all events would take too long: look for
@@ -491,102 +483,23 @@ def _event_media(device: Device, event: Event, title: str) -> BrowseMediaSource:
     )
 
 
-async def _async_request_events(
-    entry: OnlyCatConfigEntry, device: Device, request: str, criteria: dict[str, Any]
-) -> list[Event]:
-    """Return one page of events of a flap, newest first."""
-    try:
-        reply = await entry.runtime_data.client.send_message(
-            request, {**criteria, "subscribe": False}, notify_listeners=False
-        )
-    except OnlyCatApiClientError as err:
-        msg = f"Cannot get the events of {device.device_id}: {err}"
-        raise Unresolvable(msg) from err
-
-    events = [
-        event
-        for raw in (reply if isinstance(reply, list) else [])
-        if isinstance(raw, dict)
-        and not raw.get("deletedAt")
-        and (event := Event.from_api_response(raw)) is not None
-        and event.event_id is not None
-        and event.device_id in (None, device.device_id)
-    ]
-    return _newest_first(events)
-
-
-def _newest_first(events: Iterable[Event]) -> list[Event]:
-    """Sort events by time."""
-    return sorted(
-        events,
-        key=lambda event: (
-            event.timestamp or datetime.min.replace(tzinfo=UTC),
-            event.event_id,
-        ),
-        reverse=True,
-    )
-
-
-async def _async_device_events(
+async def _async_recent_events(
     entry: OnlyCatConfigEntry, device: Device
 ) -> list[Event]:
     """Return the recent events of a flap, newest first."""
-    return await _async_request_events(
-        entry, device, "getDeviceEvents", {"deviceId": device.device_id}
-    )
-
-
-@dataclass
-class _History:
-    """The events of a flap that were loaded for the search."""
-
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    events: dict[int, Event] = field(default_factory=dict)
-    loaded_at: float | None = None
-    updated_at: float = 0
-
-
-async def _async_history(
-    hass: HomeAssistant, entry: OnlyCatConfigEntry, device: Device
-) -> list[Event]:
-    """
-    Return all events of a flap, newest first.
-
-    The API returns pages of 50 events. All pages are loaded once an hour, as
-    old events can be corrected or deleted. In between only new events are added.
-    """
-    history = hass.data.setdefault(DATA_HISTORY, {}).setdefault(
-        device.device_id, _History()
-    )
-    async with history.lock:
-        now = time.monotonic()
-        if history.loaded_at is not None and now - history.updated_at < HISTORY_FRESH:
-            return _newest_first(history.events.values())
-        reload = history.loaded_at is None or now - history.loaded_at > HISTORY_RELOAD
-        events = {} if reload else dict(history.events)
-        criteria: dict[str, Any] = {"deviceId": device.device_id}
-        for _ in range(MAX_HISTORY_PAGES):
-            page = await _async_request_events(
-                entry, device, "getDeviceEvents", criteria
-            )
-            known = events.keys() & {event.event_id for event in page}
-            events.update({event.event_id: event for event in page})
-            global_ids = [event.global_id for event in page if event.global_id]
-            if known or not global_ids:
-                break
-            criteria["beforeGlobalId"] = min(global_ids)
-        history.events = events
-        history.updated_at = time.monotonic()
-        if reload:
-            history.loaded_at = history.updated_at
-        return _newest_first(events.values())
+    try:
+        return await entry.runtime_data.event_store.get_history(
+            device.device_id
+        ).async_recent_events()
+    except OnlyCatApiClientError as err:
+        msg = f"Cannot get the events of {device.device_id}: {err}"
+        raise Unresolvable(msg) from err
 
 
 @dataclass
 class _Titles:
     """Builds the titles of the events of a flap."""
 
-    hass: HomeAssistant
     entry: OnlyCatConfigEntry
     device: Device
     labels: dict[str, str]
@@ -595,59 +508,9 @@ class _Titles:
     summaries: dict[int, EventSummary] = field(default_factory=dict)
 
     async def async_load_summaries(self, events: list[Event]) -> None:
-        """
-        Load the summaries of events, which tell whether a visit was blocked.
-
-        Final summaries are cached. An event whose summary cannot be loaded is
-        left out.
-        """
-        cache: OrderedDict[tuple[str, int], EventSummary] = self.hass.data.setdefault(
-            DATA_SUMMARIES, OrderedDict()
-        )
-        semaphore = asyncio.Semaphore(MAX_PARALLEL_SUMMARIES)
-
-        async def load(event: Event) -> None:
-            """Load the summary of one event."""
-            key = (self.device.device_id, event.event_id)
-            if (summary := cache.get(key)) is None:
-                async with semaphore:
-                    reply = await self.entry.runtime_data.client.send_message(
-                        "getEventSummary",
-                        {
-                            "deviceId": self.device.device_id,
-                            "eventId": event.event_id,
-                            "subscribe": False,
-                        },
-                        notify_listeners=False,
-                    )
-                if not isinstance(reply, dict):
-                    return
-                if (summary := EventSummary.from_api_response(reply)) is None:
-                    return
-                if summary.is_final_for(event):
-                    cache[key] = summary
-            self.summaries[event.event_id] = summary
-
-        try:
-            async with asyncio.timeout(SUMMARY_TIMEOUT):
-                results = await asyncio.gather(
-                    *(
-                        load(event)
-                        for event in events
-                        if event.event_id not in self.summaries
-                    ),
-                    return_exceptions=True,
-                )
-        except TimeoutError:
-            _LOGGER.debug("Timeout loading event summaries")
-        else:
-            for result in results:
-                if isinstance(result, OnlyCatApiClientError):
-                    _LOGGER.debug("Cannot get an OnlyCat event summary: %s", result)
-                elif isinstance(result, BaseException):
-                    raise result
-        while len(cache) > MAX_CACHED_SUMMARIES:
-            cache.popitem(last=False)
+        """Load the summaries of events, which tell whether a visit was blocked."""
+        history = self.entry.runtime_data.event_store.get_history(self.device.device_id)
+        self.summaries |= await history.async_summaries(events)
 
     def is_unknown_animal(self, event: Event) -> bool:
         """
@@ -704,7 +567,6 @@ async def _async_titles(
 ) -> _Titles:
     """Return the builder for the titles."""
     return _Titles(
-        hass=hass,
         entry=entry,
         device=device,
         labels=await _async_labels(hass),
@@ -713,28 +575,10 @@ async def _async_titles(
             for pet in entry.runtime_data.event_store.get_pets()
             if pet.label and pet.label != pet.rfid_code
         },
-        starred=await _async_starred(entry, device),
+        starred=await entry.runtime_data.event_store.get_history(
+            device.device_id
+        ).async_starred(),
     )
-
-
-async def _async_starred(entry: OnlyCatConfigEntry, device: Device) -> set[int]:
-    """Return the IDs of the events that are starred in the OnlyCat app."""
-    starred: set[int] = set()
-    # Only getEvents supports this criterion, getDeviceEvents ignores it
-    criteria: dict[str, Any] = {"isStarred": True}
-    for _ in range(MAX_STARRED_PAGES):
-        try:
-            page = await _async_request_events(entry, device, "getEvents", criteria)
-        except Unresolvable as err:
-            _LOGGER.debug("Cannot get the starred events: %s", err)
-            break
-        new = {event.event_id for event in page} - starred
-        global_ids = [event.global_id for event in page if event.global_id]
-        starred |= new
-        if not new or not global_ids:
-            break
-        criteria["beforeGlobalId"] = min(global_ids)
-    return starred
 
 
 class OnlyCatVideoView(HomeAssistantView):

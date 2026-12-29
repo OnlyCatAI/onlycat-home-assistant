@@ -13,7 +13,7 @@ const TEXTS = {
     blocked: "Blockiert",
     starred: "Gemerkt",
     empty: "Keine passenden Videos.",
-    loading: "Lädt …",
+    loading: "Lädt",
     play: "Abspielen",
     close: "Schliessen",
     noFlap: "Keine OnlyCat-Klappe gefunden.",
@@ -28,7 +28,7 @@ const TEXTS = {
     blocked: "Blocked",
     starred: "Starred",
     empty: "No matching videos.",
-    loading: "Loading …",
+    loading: "Loading",
     play: "Play",
     close: "Close",
     noFlap: "No OnlyCat flap found.",
@@ -110,9 +110,26 @@ const STYLE = `
   .item img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
   .item div { padding: 6px 8px; font-size: 0.85em; }
   .item small { display: block; color: var(--secondary-text-color); }
-  .end { grid-column: 1 / -1; }
-  .end[hidden] { display: none; }
   .message { padding: 12px 0; color: var(--secondary-text-color); }
+  .dots { display: flex; justify-content: center; align-items: center; gap: 8px;
+    padding: 20px 0; }
+  .dots span { width: 10px; height: 10px; border-radius: 50%;
+    background: var(--primary-color); animation: dot 1.2s ease-in-out infinite; }
+  .dots span:nth-child(2) { animation-delay: 0.15s; }
+  .dots span:nth-child(3) { animation-delay: 0.3s; }
+  .dots span:nth-child(4) { animation-delay: 0.45s; }
+  .grid > .dots { grid-column: 1 / -1; }
+  .stage .dots { position: absolute; inset: 0; margin: auto; width: 104px;
+    height: 44px; padding: 0; border-radius: 22px; background: rgba(0, 0, 0, 0.55); }
+  .stage .dots span { background: #fff; }
+  .dots[hidden] { display: none; }
+  @keyframes dot {
+    0%, 60%, 100% { transform: none; opacity: 0.35; }
+    30% { transform: translateY(-7px); opacity: 1; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    @keyframes dot { 0%, 60%, 100% { opacity: 0.35; } 30% { opacity: 1; } }
+  }
 `;
 
 function element(tag, className, text) {
@@ -120,6 +137,15 @@ function element(tag, className, text) {
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+/** Return the animated dots that are shown while something loads. */
+function loadingDots(label) {
+  const dots = element("div", "dots");
+  dots.setAttribute("role", "status");
+  dots.setAttribute("aria-label", label);
+  dots.append(...Array.from({ length: 4 }, () => element("span")));
+  return dots;
 }
 
 function parseVideo(child) {
@@ -369,7 +395,9 @@ class OnlyCatVideoCard extends HTMLElement {
     this._playButton.append(playIcon);
     this._playButton.hidden = true;
     this._playButton.addEventListener("click", () => this._play(this._current));
-    stage.append(this._player, this._playButton);
+    this._dots = loadingDots("");
+    this._dots.hidden = true;
+    stage.append(this._player, this._playButton, this._dots);
     this._status = element("span");
     const status = element("div", "status");
     status.append(this._status);
@@ -423,10 +451,11 @@ class OnlyCatVideoCard extends HTMLElement {
     if (this._error) {
       this._grid.replaceChildren(element("div", "message", texts.error + this._error));
     } else if (!videos?.length) {
-      const text = videos ? texts.empty : texts.loading;
-      this._grid.replaceChildren(element("div", "message", text));
+      this._grid.replaceChildren(
+        videos ? element("div", "message", texts.empty) : loadingDots(texts.loading)
+      );
     } else {
-      this._end = element("div", "message end", texts.loading);
+      this._end = loadingDots(texts.loading);
       this._grid.replaceChildren(
         ...videos.map((video) => this._item(video)),
         this._end
@@ -510,7 +539,8 @@ class OnlyCatVideoCard extends HTMLElement {
     const playId = this._playId;
     this._playButton.hidden = true;
     this._busy = true;
-    this._status.textContent = this._texts.loading;
+    this._dots.setAttribute("aria-label", this._texts.loading);
+    this._dots.hidden = false;
     try {
       const media = await this._hass.callWS({
         type: "media_source/resolve_media",
@@ -523,16 +553,17 @@ class OnlyCatVideoCard extends HTMLElement {
       const blob = await response.blob();
       if (playId !== this._playId) return false;
       this._busy = false;
+      this._dots.hidden = true;
       this._objectUrl = URL.createObjectURL(blob);
       this._player.src = this._objectUrl;
       this._player.controls = true;
-      this._status.textContent = this._describe(video);
       // A browser may refuse to start by itself: the controls are there then
       this._player.play().catch(() => {});
       return true;
     } catch (err) {
       if (playId !== this._playId) return false;
       this._busy = false;
+      this._dots.hidden = true;
       this._failed = true;
       this._playButton.hidden = false;
       this._status.textContent = this._texts.error + (err.message || String(err));
@@ -546,6 +577,7 @@ class OnlyCatVideoCard extends HTMLElement {
     this._busy = false;
     this._failed = false;
     if (this._player) {
+      this._dots.hidden = true;
       this._player.controls = false;
       this._player.removeAttribute("src");
       this._player.load();
