@@ -68,7 +68,12 @@ type: custom:onlycat-video-card
 start: autoplay
 ```
 
-The "Blocked" filter looks at the 50 newest events, and at all events with contraband or unknown animals.
+At first the card knows the newest 1,000 events of a flap. It loads older ones while you scroll, and keeps them.
+A number like "12+" means that there can be more among the older events. Starred videos are all shown at once.
+The search in the media browser covers the events the card has loaded, and the starred ones.
+
+The "Blocked" filter looks at the 50 newest events, at all events with contraband or unknown animals, and at
+all videos that were listed in the card before.
 
 ## Limitations
 

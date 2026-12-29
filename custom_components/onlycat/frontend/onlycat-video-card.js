@@ -18,6 +18,9 @@ const TEXTS = {
     close: "Schliessen",
     noFlap: "Keine OnlyCat-Klappe gefunden.",
     error: "Fehler: ",
+    offline: "OnlyCat ist gerade nicht erreichbar. Die Karte versucht es automatisch wieder.",
+    not_found: "Keine Katzenklappe gefunden. Prüfe die Integration OnlyCat und die Einstellungen der Karte.",
+    noVideo: "Das Video lässt sich gerade nicht laden. Versuche es später noch einmal.",
   },
   en: {
     heading: "Cat flap",
@@ -33,6 +36,9 @@ const TEXTS = {
     close: "Close",
     noFlap: "No OnlyCat flap found.",
     error: "Error: ",
+    offline: "OnlyCat cannot be reached at the moment. The card keeps trying.",
+    not_found: "No cat flap found. Check the OnlyCat integration and the settings of the card.",
+    noVideo: "The video cannot be loaded at the moment. Try again later.",
   },
 };
 const FILTERS = [
@@ -77,7 +83,9 @@ const FORM_LABELS = {
   },
 };
 const SEPARATOR = " · ";
+// Pause before trying again, which doubles with each failure
 const RETRY_MS = 5000;
+const MAX_RETRY_MS = 60000;
 
 const STYLE = `
   ha-card { padding: 16px; }
@@ -111,6 +119,10 @@ const STYLE = `
   .item div { padding: 6px 8px; font-size: 0.85em; }
   .item small { display: block; color: var(--secondary-text-color); }
   .message { padding: 12px 0; color: var(--secondary-text-color); }
+  .notice { display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+    margin-bottom: 12px; border-radius: 8px; --mdc-icon-size: 22px;
+    background: var(--secondary-background-color); }
+  .notice[hidden] { display: none; }
   .dots { display: flex; justify-content: center; align-items: center; gap: 8px;
     padding: 20px 0; }
   .dots span { width: 10px; height: 10px; border-radius: 50%;
@@ -277,16 +289,20 @@ class OnlyCatVideoCard extends HTMLElement {
   _eventSignature() {
     if (!this._device) return "";
     const id = this._device.replaceAll("-", "_").toLowerCase();
-    return [`image.${id}_last_activity_image`, `sensor.${id}_last_event`]
-      .map((entity) => this._hass.states[entity]?.last_updated)
-      .join();
+    const states = this._hass.states;
+    // The image entity is updated every few minutes, as its access token changes
+    return [
+      states[`image.${id}_last_activity_image`]?.state,
+      states[`sensor.${id}_last_event`]?.last_updated,
+    ].join();
   }
 
-  _fetch(filter, afterEventId) {
+  _fetch(filter, { afterEventId, older = false } = {}) {
     const message = { type: "onlycat/videos", limit: PAGE_SIZE };
     if (this._device) message.device_id = this._device;
     if (filter !== "all") message.label = LABELS[filter];
     if (afterEventId !== undefined) message.after_event_id = afterEventId;
+    if (older) message.load_older = true;
     return this._hass.callWS(message);
   }
 
@@ -295,10 +311,9 @@ class OnlyCatVideoCard extends HTMLElement {
     const loadId = ++this._loadId;
     clearTimeout(this._retry);
     this._loaded = true;
-    this._error = null;
     this._render();
     try {
-      // The first request loads all events, the others then reuse them
+      // The first request loads the newest events, the others then reuse them
       for (const [filter] of FILTERS) {
         const page = await this._fetch(filter);
         if (loadId !== this._loadId) return;
@@ -307,17 +322,35 @@ class OnlyCatVideoCard extends HTMLElement {
           this._signature = this._eventSignature();
         }
         this._merge(filter, page);
+        this._setError(null);
         this._render();
         if (filter === "all") this._showLatest();
       }
     } catch (err) {
       if (loadId !== this._loadId) return;
-      this._error = err.message || String(err);
       // OnlyCat is not connected yet right after a start of Home Assistant
-      if (this.isConnected) {
-        this._retry = setTimeout(() => this._load(), RETRY_MS);
-      }
+      this._setError(err, () => this._load());
       this._render();
+    }
+  }
+
+  /** Tell what is wrong and try again later, or hide the message without error. */
+  _setError(err, retry) {
+    clearTimeout(this._retry);
+    this._error = err;
+    this._notice.hidden = !err;
+    if (!err) {
+      this._failures = 0;
+      return;
+    }
+    const texts = this._texts;
+    this._noticeText.textContent =
+      { offline: texts.offline, not_found: texts.not_found }[err.code] ||
+      texts.error + (err.message || String(err));
+    this._failures = (this._failures || 0) + 1;
+    const pause = RETRY_MS * 2 ** (this._failures - 1);
+    if (this.isConnected) {
+      this._retry = setTimeout(retry, Math.min(pause, MAX_RETRY_MS));
     }
   }
 
@@ -331,6 +364,7 @@ class OnlyCatVideoCard extends HTMLElement {
     this._lists[filter] = {
       videos: [...newest, ...rest],
       total: page.total,
+      hasOlder: page.has_older,
       more: rest.length ? old.more : page.has_more,
     };
   }
@@ -342,7 +376,10 @@ class OnlyCatVideoCard extends HTMLElement {
     if (!list?.more || list.loading) return;
     list.loading = true;
     try {
-      const page = await this._fetch(filter, list.videos.at(-1).eventId);
+      const page = await this._fetch(filter, {
+        afterEventId: list.videos.at(-1)?.eventId,
+        older: true,
+      });
       // A reload or another flap has replaced the list in the meantime
       if (this._lists[filter] !== list) {
         this._watchEnd();
@@ -351,15 +388,19 @@ class OnlyCatVideoCard extends HTMLElement {
       const videos = page.videos.map(parseVideo);
       list.videos.push(...videos);
       list.total = page.total;
+      list.hasOlder = page.has_older;
       list.more = page.has_more;
+      this._setError(null);
+      this._renderChips();
       if (filter === this._filter) {
         this._end.before(...videos.map((video) => this._item(video)));
       }
       list.loading = false;
-      this._watchEnd();
+      if (list.videos.length || list.more) this._watchEnd();
+      else this._render();
     } catch (err) {
       list.loading = false;
-      this._retry = setTimeout(() => this._watchEnd(), RETRY_MS);
+      this._setError(err, () => this._watchEnd());
     }
   }
 
@@ -418,7 +459,14 @@ class OnlyCatVideoCard extends HTMLElement {
       "--list-height",
       `${Number(this._config.height) || 480}px`
     );
-    card.append(this._heading, this._viewer, this._chips, this._grid);
+    this._notice = element("div", "notice");
+    this._notice.setAttribute("role", "status");
+    this._notice.hidden = true;
+    const icon = document.createElement("ha-icon");
+    icon.setAttribute("icon", "mdi:cloud-off-outline");
+    this._noticeText = element("span");
+    this._notice.append(icon, this._noticeText);
+    card.append(this._heading, this._viewer, this._chips, this._notice, this._grid);
     this.shadowRoot.replaceChildren(style, card);
   }
 
@@ -426,17 +474,40 @@ class OnlyCatVideoCard extends HTMLElement {
     const texts = this._texts;
     this._heading.textContent = this._config.title || texts.heading;
     this._close?.setAttribute("aria-label", texts.close);
+    this._renderChips();
 
+    const list = this._lists[this._filter];
+    const scrollTop = this._grid.scrollTop;
+    if (!list) {
+      this._grid.replaceChildren(...(this._error ? [] : [loadingDots(texts.loading)]));
+    } else if (!list.videos.length && !list.more) {
+      this._grid.replaceChildren(element("div", "message", texts.empty));
+    } else {
+      this._end = loadingDots(texts.loading);
+      this._grid.replaceChildren(
+        ...list.videos.map((video) => this._item(video)),
+        this._end
+      );
+      this._grid.scrollTop = scrollTop;
+      this._watchEnd();
+    }
+  }
+
+  /** Show the filters with their counts, "12+" if there can be older videos. */
+  _renderChips() {
+    const texts = this._texts;
     this._chips.replaceChildren(
       ...FILTERS.map(([filter, icon]) => {
-        const count = this._lists[filter]?.total;
+        const list = this._lists[filter];
+        const count = list?.total;
+        const plus = list?.hasOlder ? "+" : "";
         const chip = element("button", "chip");
         chip.classList.toggle("on", filter === this._filter);
-        chip.classList.toggle("none", count === 0);
+        chip.classList.toggle("none", count === 0 && !plus);
         chip.setAttribute("aria-pressed", String(filter === this._filter));
         const haIcon = document.createElement("ha-icon");
         haIcon.setAttribute("icon", icon);
-        chip.append(haIcon, `${texts[filter]} (${count ?? "…"})`);
+        chip.append(haIcon, `${texts[filter]} (${count ?? "…"}${plus})`);
         chip.addEventListener("click", () => {
           this._filter = filter;
           this._grid.scrollTop = 0;
@@ -445,24 +516,6 @@ class OnlyCatVideoCard extends HTMLElement {
         return chip;
       })
     );
-
-    const videos = this._lists[this._filter]?.videos;
-    const scrollTop = this._grid.scrollTop;
-    if (this._error) {
-      this._grid.replaceChildren(element("div", "message", texts.error + this._error));
-    } else if (!videos?.length) {
-      this._grid.replaceChildren(
-        videos ? element("div", "message", texts.empty) : loadingDots(texts.loading)
-      );
-    } else {
-      this._end = loadingDots(texts.loading);
-      this._grid.replaceChildren(
-        ...videos.map((video) => this._item(video)),
-        this._end
-      );
-      this._grid.scrollTop = scrollTop;
-      this._watchEnd();
-    }
   }
 
   _formatTime(video) {
@@ -566,7 +619,8 @@ class OnlyCatVideoCard extends HTMLElement {
       this._dots.hidden = true;
       this._failed = true;
       this._playButton.hidden = false;
-      this._status.textContent = this._texts.error + (err.message || String(err));
+      this._status.textContent = this._texts.noVideo;
+      console.warn("OnlyCat video:", err.message || err);
       return false;
     }
   }

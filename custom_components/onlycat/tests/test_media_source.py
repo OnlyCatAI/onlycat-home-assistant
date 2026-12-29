@@ -9,14 +9,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from homeassistant.components.media_player import MediaClass, SearchMediaQuery
 from homeassistant.components.media_source import MediaSourceItem, Unresolvable
+from homeassistant.config_entries import ConfigEntryState
 
 from custom_components.onlycat.api import OnlyCatApiClientCommunicationError
 from custom_components.onlycat.data.device import Device
+from custom_components.onlycat.data.event_history import MAX_HISTORY_PAGES
 from custom_components.onlycat.data.event_store import EventStore
 from custom_components.onlycat.data.pet import Pet
 from custom_components.onlycat.media_source import (
     DATA_VIDEO_URLS,
     LABELS,
+    MAX_OLDER_PAGES,
     OnlyCatMediaSource,
     OnlyCatVideoView,
     websocket_videos,
@@ -338,7 +341,7 @@ def make_history(count: int) -> tuple[MagicMock, list[dict[str, Any]]]:
         for number in range(1, count + 1)
     ]
 
-    def get_page(data: dict) -> list[dict[str, Any]]:
+    def list_page(data: dict) -> list[dict[str, Any]]:
         before = data.get("beforeGlobalId", 1_000_000)
         return [e for e in reversed(events) if e["globalId"] < before][:50]
 
@@ -347,7 +350,7 @@ def make_history(count: int) -> tuple[MagicMock, list[dict[str, Any]]]:
         action = "TRANSIT" if event["rfidCodes"] else "DENY"
         return {**summary(action, None), "eventId": data["eventId"]}
 
-    hass = make_hass({"getDeviceEvents": get_page, "getEventSummary": get_summary})
+    hass = make_hass({"getDeviceEvents": list_page, "getEventSummary": get_summary})
     return hass, events
 
 
@@ -441,6 +444,14 @@ async def test_only_flaps_can_be_searched(identifier: str) -> None:
         )
 
 
+async def get_error(hass: MagicMock, **msg: Any) -> str:
+    """Return the error code of the videos command."""
+    connection = MagicMock()
+    await websocket_videos.__wrapped__(hass, connection, {"id": 1, "limit": 30, **msg})
+    connection.send_result.assert_not_called()
+    return connection.send_error.call_args.args[1]
+
+
 async def get_page(hass: MagicMock, **msg: Any) -> dict[str, Any]:
     """Return the result of the videos command."""
     connection = MagicMock()
@@ -454,6 +465,7 @@ async def test_videos_are_paged_without_gaps() -> None:
     """All videos are reached page by page, also when a new event arrives."""
     hass, events = make_history(70)
     page = await get_page(hass)
+    assert not page["has_older"]
     ids = [video["event_id"] for video in page["videos"]]
     assert page["total"] == len(events)
     assert page["device_id"] == DEVICE_ID
@@ -480,14 +492,129 @@ async def test_videos_are_filtered_by_label() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("label", "values"),
+    [
+        ("contraband", {"eventClassification": 3}),
+        ("human_activity", {"eventClassification": 4}),
+        ("unknown_animal", {"eventClassification": 0, "rfidCodes": []}),
+        ("blocked", {"eventClassification": 0, "rfidCodes": []}),
+    ],
+)
+async def test_every_filter_reaches_old_videos_by_scrolling(
+    label: str, values: dict[str, Any]
+) -> None:
+    """Opening the card loads only the newest events, scrolling the others."""
+    hass, events = make_history(MAX_HISTORY_PAGES * 50 + 700)
+    events[2].update(values)
+    events[-3].update(values)
+    page = await get_page(hass, label=label)
+    newest = len(events) - 2
+    assert [video["event_id"] for video in page["videos"]] == [newest]
+    assert page["has_older"]
+    assert page["has_more"]
+    page = await get_page(hass, label=label)
+    assert page["total"] == 1
+
+    ids = [newest]
+    send_message = get_send_message(hass)
+    while page["has_more"]:
+        send_message.reset_mock()
+        page = await get_page(
+            hass, label=label, after_event_id=ids[-1], load_older=True
+        )
+        ids += [video["event_id"] for video in page["videos"]]
+        requests = [call.args[0] for call in send_message.await_args_list]
+        assert requests.count("getDeviceEvents") <= MAX_OLDER_PAGES
+    assert ids == [newest, 3]
+
+
+@pytest.mark.asyncio
+async def test_blocked_visit_of_a_known_cat_is_found_once_it_was_listed() -> None:
+    """The filter also uses the summaries that were loaded for the list."""
+    hass, events = make_history(120)
+    replies = get_send_message(hass).side_effect
+    blocked = events[9]["eventId"]
+    get_send_message(hass).side_effect = lambda event, data, **kwargs: (
+        {**summary("DENY", "123"), "eventId": blocked}
+        if event == "getEventSummary" and data["eventId"] == blocked
+        else replies(event, data, **kwargs)
+    )
+    assert (await get_page(hass, label="blocked"))["total"] == 0
+    await get_page(hass, limit=100, after_event_id=30)
+
+    page = await get_page(hass, label="blocked")
+    assert [video["event_id"] for video in page["videos"]] == [blocked]
+
+
+@pytest.mark.asyncio
+async def test_old_starred_videos_are_shown_at_once() -> None:
+    """Starred events come from their own list, not from the older pages."""
+    hass, events = make_history(MAX_HISTORY_PAGES * 50 + 700)
+    replies = get_send_message(hass).side_effect
+    get_send_message(hass).side_effect = lambda event, data, **kwargs: (
+        [events[2]] if event == "getEvents" else replies(event, data, **kwargs)
+    )
+    page = await get_page(hass, label="starred")
+
+    assert [video["event_id"] for video in page["videos"]] == [3]
+    assert "Starred" in page["videos"][0]["title"]
+    assert not page["has_more"]
+    assert await search(hass, "starred") == ["3"]
+
+
+@pytest.mark.asyncio
+async def test_label_does_not_match_other_words_of_the_title(
+    translations: AsyncMock,
+) -> None:
+    """A label selects by what an event is, not by the words in its title."""
+    translations.return_value = {
+        "component.onlycat.common.media_human_activity": "Mittens"
+    }
+    hass, events = make_history(3)
+    events[0]["eventClassification"] = 4
+    page = await get_page(hass, label="human_activity")
+
+    assert [video["event_id"] for video in page["videos"]] == [1]
+
+
+@pytest.mark.asyncio
 async def test_videos_of_an_unknown_flap() -> None:
     """An unknown flap answers with an error."""
-    connection = MagicMock()
-    await websocket_videos.__wrapped__(
-        make_hass({}), connection, {"id": 1, "limit": 30, "device_id": "OC-2"}
-    )
+    hass = make_hass({})
+    assert await get_error(hass, device_id="OC-2") == "not_found"
 
-    assert connection.send_error.call_args.args[1] == "not_found"
+
+@pytest.mark.asyncio
+async def test_server_offline_at_the_start() -> None:
+    """While the integration waits for the server, this is no missing flap."""
+    hass = make_hass({})
+    hass.config_entries.async_loaded_entries.return_value = []
+    hass.config_entries.async_entries.return_value = [
+        MagicMock(state=ConfigEntryState.SETUP_RETRY)
+    ]
+    assert await get_error(hass) == "offline"
+
+
+@pytest.mark.asyncio
+async def test_known_videos_stay_when_the_server_goes_offline() -> None:
+    """Only older videos cannot be loaded then, which is reported."""
+    hass, events = make_history(MAX_HISTORY_PAGES * 50 + 100)
+    before = await get_page(hass)
+    get_send_message(hass).side_effect = OnlyCatApiClientCommunicationError
+    entry = hass.config_entries.async_loaded_entries.return_value[0]
+    entry.runtime_data.event_store.mark_histories_stale()
+
+    assert await get_page(hass) == before
+    last = len(events) - MAX_HISTORY_PAGES * 50 + 1
+    assert await get_error(hass, after_event_id=last, load_older=True) == "offline"
+
+
+@pytest.mark.asyncio
+async def test_first_load_without_the_server() -> None:
+    """Without any known event the card is told that OnlyCat is offline."""
+    hass = make_hass({"getDeviceEvents": None})
+    assert await get_error(hass) == "offline"
 
 
 class FakeUpstream:

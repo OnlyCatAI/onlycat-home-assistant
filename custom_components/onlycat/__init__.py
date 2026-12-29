@@ -25,7 +25,7 @@ from .api import (
 from .coordinator import OnlyCatDataUpdateCoordinator
 from .data.__init__ import OnlyCatConfigEntry, OnlyCatData
 from .data.device import Device
-from .data.event_store import EventStore
+from .data.event_store import EventStore, event_archive
 from .frontend import async_register_card
 from .media_source import async_register_video_view
 from .services import async_setup_services
@@ -60,10 +60,13 @@ async def async_setup_entry(
         client=client,
         devices=[],
         pets=[],
-        event_store=EventStore(api_client=client),
+        event_store=EventStore(
+            api_client=client, archive=event_archive(hass, entry.entry_id)
+        ),
         settings=entry.data["settings"],
         coordinator=OnlyCatDataUpdateCoordinator(hass=hass, config_entry=entry),
     )
+    await entry.runtime_data.event_store.async_restore()
     entry.runtime_data.client.add_event_listener(
         "deviceEventUpdate", entry.runtime_data.event_store.on_device_event_update
     )
@@ -232,7 +235,16 @@ async def async_unload_entry(
     """Handle removal of an entry."""
     await entry.runtime_data.client.disconnect()
     entry.runtime_data.client.clear_event_listeners()
+    await entry.runtime_data.event_store.async_save()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(
+    hass: HomeAssistant,
+    entry: OnlyCatConfigEntry,
+) -> None:
+    """Delete the stored events of an entry."""
+    await event_archive(hass, entry.entry_id).async_remove()
 
 
 async def async_reload_entry(

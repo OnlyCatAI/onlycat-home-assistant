@@ -36,6 +36,7 @@ from homeassistant.components.media_source import (
     PlayMedia,
     Unresolvable,
 )
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.translation import async_get_translations
 from homeassistant.util import dt as dt_util
@@ -63,10 +64,14 @@ MAX_EVENTS = 50
 # Media sources can be searched since Home Assistant 2026.8
 SEARCH_SUPPORTED = hasattr(MediaSource, "async_search_media")
 MAX_SEARCH_RESULTS = 200
+# Older pages of events that one request of the card loads at most, while it
+# looks for videos with a rare label
+MAX_OLDER_PAGES = 10
 # Newest events tried for "latest": the newest one may still be recording
 LATEST_CANDIDATES = 3
 LATEST: Final = "latest"
 MAX_CACHED_URLS = 32
+ERR_OFFLINE: Final = "offline"
 CHUNK_SIZE = 64 * 1024
 DATA_VIDEO_URLS = f"{DOMAIN}_video_urls"
 DATA_VIEW_REGISTERED = f"{DOMAIN}_video_view_registered"
@@ -330,7 +335,7 @@ class OnlyCatMediaSource(MediaSource):
         self, item: MediaSourceItem, query: SearchMediaQuery
     ) -> SearchMedia:
         """
-        Search the titles of all events of a flap, newest first.
+        Search the titles of the known events of a flap, newest first.
 
         Every word of the query has to be in the title.
         """
@@ -346,7 +351,7 @@ class OnlyCatMediaSource(MediaSource):
         if not words or (classes and MediaClass.VIDEO not in classes):
             return SearchMedia(result=[])
 
-        titles, matches = await _async_find_events(self.hass, *found, words)
+        titles, matches = await _async_find_events(self.hass, *found, words=words)
         matches = matches[:MAX_SEARCH_RESULTS]
         await titles.async_load_summaries(matches)
         return SearchMedia(
@@ -357,9 +362,14 @@ class OnlyCatMediaSource(MediaSource):
 
 
 async def _async_find_events(
-    hass: HomeAssistant, entry: OnlyCatConfigEntry, device: Device, words: list[str]
+    hass: HomeAssistant,
+    entry: OnlyCatConfigEntry,
+    device: Device,
+    *,
+    label: str | None = None,
+    words: list[str] | None = None,
 ) -> tuple[_Titles, list[Event]]:
-    """Return the events with all words in their title, newest first."""
+    """Return the events with a label or with all words in the title, newest first."""
     try:
         events = await entry.runtime_data.event_store.get_history(
             device.device_id
@@ -368,9 +378,16 @@ async def _async_find_events(
         msg = f"Cannot get the events of {device.device_id}: {err}"
         raise Unresolvable(msg) from err
     titles = await _async_titles(hass, entry, device)
-    if any(word in titles.labels["blocked"].casefold() for word in words):
+    if label == "starred" or words:
+        events = entry.runtime_data.event_store.get_history(
+            device.device_id
+        ).with_starred(events)
+    if label == "blocked" or any(
+        word in titles.labels["blocked"].casefold() for word in words or []
+    ):
         # Loading the summaries of all events would take too long: look for
-        # blocked visits among those that are likely to be blocked
+        # blocked visits among those that are likely to be blocked, and among
+        # those that were looked up before
         await titles.async_load_summaries(
             [
                 event
@@ -380,11 +397,17 @@ async def _async_find_events(
                 or event.effective_classification == EventClassification.CONTRABAND
             ]
         )
-    return titles, [
-        event
-        for event in events
-        if all(word in titles.title(event).casefold() for word in words)
-    ]
+        history = entry.runtime_data.event_store.get_history(device.device_id)
+        titles.summaries |= history.known_summaries(events)
+    if label:
+        events = [event for event in events if label in titles.event_labels(event)]
+    if words:
+        events = [
+            event
+            for event in events
+            if all(word in titles.title(event).casefold() for word in words)
+        ]
+    return titles, events
 
 
 @websocket_api.websocket_command(
@@ -393,6 +416,7 @@ async def _async_find_events(
         vol.Optional("device_id"): str,
         vol.Optional("label"): vol.In(LABELS),
         vol.Optional("after_event_id"): int,
+        vol.Optional("load_older", default=False): bool,
         vol.Optional("limit", default=30): vol.All(int, vol.Range(min=1, max=100)),
     }
 )
@@ -406,7 +430,8 @@ async def websocket_videos(
     Return a page of the event videos of a flap, newest first.
 
     The media browser has no pages. A page starts after the event with the ID
-    after_event_id. Without a device ID the first flap is used.
+    after_event_id. Without a device ID the first flap is used. With load_older,
+    older events are requested from OnlyCat if the known ones do not fill the page.
     """
     device_id = msg.get("device_id")
     found = (
@@ -422,29 +447,38 @@ async def websocket_videos(
         )
     )
     if found is None:
+        is_waiting = any(
+            entry.state is ConfigEntryState.SETUP_RETRY
+            for entry in hass.config_entries.async_entries(DOMAIN)
+        )
         connection.send_error(
-            msg["id"], websocket_api.ERR_NOT_FOUND, "OnlyCat flap not found"
+            msg["id"],
+            ERR_OFFLINE if is_waiting else websocket_api.ERR_NOT_FOUND,
+            "OnlyCat flap not found",
         )
         return
     entry, device = found
-    words: list[str] = []
-    if label := msg.get("label"):
-        words = (await _async_labels(hass))[label].casefold().split()
+    label = msg.get("label")
+    history = entry.runtime_data.event_store.get_history(device.device_id)
     try:
-        titles, events = await _async_find_events(hass, entry, device, words)
-    except Unresolvable as err:
-        connection.send_error(msg["id"], websocket_api.ERR_UNKNOWN_ERROR, str(err))
+        titles, events = await _async_find_events(hass, entry, device, label=label)
+        start = _page_start(events, msg.get("after_event_id"))
+        # All starred events are known already
+        can_load_older = label != "starred"
+        for _ in range(MAX_OLDER_PAGES if msg.get("load_older") else 0):
+            if (
+                start + msg["limit"] <= len(events)
+                or not can_load_older
+                or not history.has_older
+            ):
+                break
+            await history.async_load_older()
+            titles, events = await _async_find_events(hass, entry, device, label=label)
+            start = _page_start(events, msg.get("after_event_id"))
+    except (OnlyCatApiClientError, Unresolvable) as err:
+        connection.send_error(msg["id"], ERR_OFFLINE, str(err))
         return
-    start = 0
-    if (after := msg.get("after_event_id")) is not None:
-        start = next(
-            (
-                index
-                for index, event in enumerate(events, start=1)
-                if event.event_id == after
-            ),
-            len(events),
-        )
+    has_older = can_load_older and history.has_older
     page = events[start : start + msg["limit"]]
     await titles.async_load_summaries(page)
     connection.send_result(
@@ -452,7 +486,9 @@ async def websocket_videos(
         {
             "device_id": device.device_id,
             "total": len(events),
-            "has_more": start + len(page) < len(events),
+            # There can be more than the total, among the older events
+            "has_older": has_older,
+            "has_more": has_older or start + len(page) < len(events),
             "videos": [
                 {
                     "event_id": event.event_id,
@@ -463,6 +499,20 @@ async def websocket_videos(
                 for event in page
             ],
         },
+    )
+
+
+def _page_start(events: list[Event], after_event_id: int | None) -> int:
+    """Return the index of the first event after the one with an ID."""
+    if after_event_id is None:
+        return 0
+    return next(
+        (
+            index
+            for index, event in enumerate(events, start=1)
+            if event.event_id == after_event_id
+        ),
+        len(events),
     )
 
 
@@ -524,6 +574,23 @@ class _Titles:
             and not any(rfid in self.pet_names for rfid in event.rfid_codes or [])
         )
 
+    def event_labels(self, event: Event) -> list[str]:
+        """Return the keys of the labels of an event."""
+        labels = []
+        if self.is_unknown_animal(event):
+            labels.append("unknown_animal")
+        classification = event.effective_classification
+        if classification not in (None, EventClassification.UNKNOWN):
+            labels.append(classification.name.lower())
+        summary = self.summaries.get(event.event_id)
+        if summary and any(
+            subevent.action == SubEventAction.DENY for subevent in summary.subevents
+        ):
+            labels.append("blocked")
+        if event.event_id in self.starred:
+            labels.append("starred")
+        return labels
+
     def title(self, event: Event) -> str:
         """Return the title of an event: its local time, visitors and labels."""
         parts = [
@@ -536,18 +603,7 @@ class _Titles:
             [self.pet_names[rfid] for rfid in rfid_codes if rfid in self.pet_names]
             or rfid_codes
         )
-        if self.is_unknown_animal(event):
-            parts.append(self.labels["unknown_animal"])
-        classification = event.effective_classification
-        if classification not in (None, EventClassification.UNKNOWN):
-            parts.append(self.labels[classification.name.lower()])
-        summary = self.summaries.get(event.event_id)
-        if summary and any(
-            subevent.action == SubEventAction.DENY for subevent in summary.subevents
-        ):
-            parts.append(self.labels["blocked"])
-        if event.event_id in self.starred:
-            parts.append(self.labels["starred"])
+        parts.extend(self.labels[key] for key in self.event_labels(event))
         return " · ".join(parts)
 
 

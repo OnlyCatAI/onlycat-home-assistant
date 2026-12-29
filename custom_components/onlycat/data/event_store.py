@@ -5,6 +5,8 @@ from collections.abc import Callable
 from typing import Any
 
 from homeassistant.const import STATE_HOME, STATE_UNKNOWN
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
 
 from custom_components.onlycat.api import OnlyCatApiClient
 from custom_components.onlycat.data.pet import Pet
@@ -16,12 +18,30 @@ from .event_summary import EventSummary
 
 _LOGGER = logging.getLogger(__name__)
 
+ARCHIVE_VERSION = 1
+ARCHIVE_SAVE_DELAY = 60
+
+
+def event_archive(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
+    """Return the storage for the event histories of a config entry."""
+    return Store(
+        hass,
+        ARCHIVE_VERSION,
+        f"onlycat.events.{entry_id}",
+        serialize_in_event_loop=False,
+    )
+
 
 class EventStore:
     """Store events for each device and manage callbacks."""
 
-    def __init__(self, api_client: OnlyCatApiClient) -> None:
+    def __init__(
+        self,
+        api_client: OnlyCatApiClient,
+        archive: Store[dict[str, Any]] | None = None,
+    ) -> None:
         """Initialize EventStore with given api client."""
+        self._archive = archive
         self._event_update_listeners: dict[str, list[Callable]] = {}
         self._event_summary_update_listeners: dict[str, list[Callable]] = {}
         self._pet_update_listeners: dict[str, list[Callable]] = {}
@@ -36,8 +56,34 @@ class EventStore:
     def get_history(self, device_id: str) -> EventHistory:
         """Return the event history of a device."""
         if device_id not in self._histories:
-            self._histories[device_id] = EventHistory(self._api_client, device_id)
+            self._histories[device_id] = EventHistory(
+                self._api_client, device_id, self._schedule_save
+            )
         return self._histories[device_id]
+
+    async def async_restore(self) -> None:
+        """Use the events that were stored before the last stop."""
+        if self._archive is None:
+            return
+        for device_id, data in (await self._archive.async_load() or {}).items():
+            self.get_history(device_id).restore(data)
+
+    async def async_save(self) -> None:
+        """Store the events now."""
+        if self._archive is not None and self._histories:
+            await self._archive.async_save(self._dump_histories())
+
+    def _schedule_save(self) -> None:
+        """Store the events soon."""
+        if self._archive is not None:
+            self._archive.async_delay_save(self._dump_histories, ARCHIVE_SAVE_DELAY)
+
+    def _dump_histories(self) -> dict[str, Any]:
+        """Return the data to store."""
+        return {
+            device_id: history.dump()
+            for device_id, history in list(self._histories.items())
+        }
 
     def mark_histories_stale(self) -> None:
         """Let all histories look for events that were missed."""
