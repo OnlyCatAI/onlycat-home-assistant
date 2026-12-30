@@ -75,6 +75,20 @@ The search in the media browser covers the events the card has loaded, and the s
 The "Blocked" filter looks at the 50 newest events, at all events with contraband or unknown animals, and at
 all videos that were listed in the card before.
 
+## Stored videos
+
+A video is downloaded from OnlyCat when it is played for the first time, and then kept in the media folder of
+Home Assistant. You find these files under `Media` > `My media` > `OnlyCat`, where an administrator can also delete
+them. No video is downloaded before somebody plays it.
+
+- Files that were not played for 30 days are deleted, except those of starred events.
+- All files together take 500 MB at most. If they need more, the ones that were not played for the longest time are
+  deleted, starred ones last.
+- You can change the size with `Reconfigure` in the menu of the integration. `0` switches the storage off
+  and deletes the stored files within a day.
+- Like all local media, the files can be watched by every user of your Home Assistant, and backups can include them.
+- With Home Assistant Container, mount a folder to `/media`. Otherwise the files are lost when the container is updated.
+
 ## Limitations
 
 Currently, the following features of the OnlyCat app are not yet included in the Home Assistant integration:

@@ -163,6 +163,8 @@ class EventHistory:
         # Events whose summary was looked up late enough to stay as it is
         self._settled: set[int] = set()
         self._starred: dict[int, Event] = {}
+        # Whether the stars were ever looked up successfully
+        self.knows_starred = False
         self._lock = asyncio.Lock()
         self._starred_lock = asyncio.Lock()
         self._summaries_lock = asyncio.Lock()
@@ -444,6 +446,7 @@ class EventHistory:
                 self._starred_refresh_at = now + RETRY_INTERVAL
                 return set(self._starred)
             self._starred = starred
+            self.knows_starred = True
             return set(starred)
 
     async def async_summaries(self, events: list[Event]) -> dict[int, EventSummary]:

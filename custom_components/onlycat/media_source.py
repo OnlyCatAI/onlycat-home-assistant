@@ -7,7 +7,7 @@ stream cannot play them: it treats the end of the file as a failure.
 
 The browser does not load the videos from the OnlyCat gateway itself: it
 loads them through OnlyCatVideoView, so the access tokens of the events stay
-in Home Assistant.
+in Home Assistant. A played video is kept in the media folder, see VideoStore.
 """
 
 from __future__ import annotations
@@ -47,6 +47,8 @@ from .data.event import Event, EventClassification, EventTriggerSource
 from .data.event_summary import SubEventAction
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from homeassistant.core import HomeAssistant
 
     from .data.__init__ import OnlyCatConfigEntry
@@ -139,22 +141,22 @@ def _event_from_reply(reply: object) -> Event | None:
     return Event.from_api_response(reply)
 
 
-async def async_get_video_url(
+async def async_get_video(
     hass: HomeAssistant, device_id: str, event_id: int
-) -> str:
+) -> tuple[str, Event]:
     """
-    Return the gateway URL of the video of an event, including its token.
+    Return the gateway URL of the video of an event, with its token, and the event.
 
     The URLs of finished events are cached, as a browser sends several
     requests for one video while seeking.
     """
-    cache: OrderedDict[tuple[str, int], str] = hass.data.setdefault(
+    cache: OrderedDict[tuple[str, int], tuple[str, Event]] = hass.data.setdefault(
         DATA_VIDEO_URLS, OrderedDict()
     )
     key = (device_id, event_id)
-    if (url := cache.get(key)) is not None:
+    if (cached := cache.get(key)) is not None:
         cache.move_to_end(key)
-        return url
+        return cached
 
     if (found := _find_device(hass, device_id)) is None:
         msg = f"Unknown OnlyCat device {device_id}"
@@ -179,10 +181,22 @@ async def async_get_video_url(
         raise VideoUnavailableError(msg)
 
     url = f"{VIDEO_BASEURL}{device_id}/{event_id}?t={event.access_token}"
-    cache[key] = url
+    event.event_id = event_id
+    cache[key] = (url, event)
     while len(cache) > MAX_CACHED_URLS:
         cache.popitem(last=False)
-    return url
+    return url, event
+
+
+async def _async_check_video(
+    hass: HomeAssistant, device_id: str, event_id: int
+) -> None:
+    """Raise VideoUnavailableError if the video of an event cannot be played."""
+    if (found := _find_device(hass, device_id)) is not None:
+        entry, _ = found
+        if await entry.runtime_data.video_store.async_get(device_id, event_id):
+            return
+    await async_get_video(hass, device_id, event_id)
 
 
 def _parse_identifier(
@@ -229,7 +243,7 @@ class OnlyCatMediaSource(MediaSource):
             event_id = await self._async_resolve_latest(device_id)
         else:
             try:
-                await async_get_video_url(self.hass, device_id, event_id)
+                await _async_check_video(self.hass, device_id, event_id)
             except VideoUnavailableError as err:
                 raise Unresolvable(str(err)) from err
         return PlayMedia(
@@ -246,7 +260,7 @@ class OnlyCatMediaSource(MediaSource):
         reason = f"OnlyCat device {device_id} has no events"
         for event in events[:LATEST_CANDIDATES]:
             try:
-                await async_get_video_url(self.hass, device_id, event.event_id)
+                await _async_check_video(self.hass, device_id, event.event_id)
             except VideoUnavailableError as err:
                 reason = str(err)
                 continue
@@ -618,6 +632,15 @@ async def _async_labels(hass: HomeAssistant) -> dict[str, str]:
     }
 
 
+def _pet_names(entry: OnlyCatConfigEntry) -> dict[str, str]:
+    """Return the names of the pets that have one, by chip."""
+    return {
+        pet.rfid_code: pet.label
+        for pet in entry.runtime_data.event_store.get_pets()
+        if pet.label and pet.label != pet.rfid_code
+    }
+
+
 async def _async_titles(
     hass: HomeAssistant, entry: OnlyCatConfigEntry, device: Device
 ) -> _Titles:
@@ -626,11 +649,7 @@ async def _async_titles(
         entry=entry,
         device=device,
         labels=await _async_labels(hass),
-        pet_names={
-            pet.rfid_code: pet.label
-            for pet in entry.runtime_data.event_store.get_pets()
-            if pet.label and pet.label != pet.rfid_code
-        },
+        pet_names=_pet_names(entry),
         starred=await entry.runtime_data.event_store.get_history(
             device.device_id
         ).async_starred(),
@@ -639,9 +658,10 @@ async def _async_titles(
 
 class OnlyCatVideoView(HomeAssistantView):
     """
-    Pass the video of an event through from the OnlyCat gateway.
+    Play the video of an event.
 
-    Range requests are forwarded, so the browser can seek.
+    It is downloaded to the media folder first. If this is switched off or not
+    possible, it is passed through from the OnlyCat gateway, with range requests.
     """
 
     url = PROXY_URL
@@ -652,12 +672,42 @@ class OnlyCatVideoView(HomeAssistantView):
         """Initialize the view."""
         self.hass = hass
 
+    async def _async_stored(self, device_id: str, event_id: int) -> Path | None:
+        """Return the file of a video, or None if it cannot be stored."""
+        if (found := _find_device(self.hass, device_id)) is None:
+            return None
+        entry, _ = found
+        store = entry.runtime_data.video_store
+        if not store.is_enabled:
+            return None
+        if (path := await store.async_get(device_id, event_id)) is not None:
+            return path
+        url, event = await async_get_video(self.hass, device_id, event_id)
+        names = _pet_names(entry)
+        path = await store.async_download(
+            url,
+            device_id,
+            event,
+            [names[rfid] for rfid in event.rfid_codes or [] if rfid in names],
+        )
+        if path is not None:
+            entry.async_create_background_task(
+                self.hass,
+                store.async_cleanup(entry.runtime_data.event_store.async_starred),
+                f"{DOMAIN}_video_cleanup",
+            )
+        return path
+
     async def get(
         self, request: web.Request, device_id: str, event_id: str
     ) -> web.StreamResponse:
         """Stream the video of an event."""
         try:
-            url = await async_get_video_url(self.hass, device_id, int(event_id))
+            if (path := await self._async_stored(device_id, int(event_id))) is not None:
+                return web.FileResponse(
+                    path, headers={hdrs.CONTENT_TYPE: VIDEO_MIME_TYPE}
+                )
+            url, _ = await async_get_video(self.hass, device_id, int(event_id))
         except ValueError:
             return web.Response(status=HTTPStatus.NOT_FOUND)
         except VideoUnavailableError as err:

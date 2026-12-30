@@ -61,6 +61,12 @@ class EventStore:
             )
         return self._histories[device_id]
 
+    async def async_starred(self, device_id: str) -> set[int] | None:
+        """Return the IDs of the starred events of a device, None if unknown."""
+        history = self.get_history(device_id)
+        starred = await history.async_starred()
+        return starred if history.knows_starred else None
+
     async def async_restore(self) -> None:
         """Use the events that were stored before the last stop."""
         if self._archive is None:

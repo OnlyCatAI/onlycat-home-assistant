@@ -24,6 +24,7 @@ from custom_components.onlycat.media_source import (
     OnlyCatVideoView,
     websocket_videos,
 )
+from custom_components.onlycat.video_store import VideoStore
 
 DEVICE_ID = "OC-00000000001"
 VIDEO_URL = f"https://gateway.onlycat.com/sharing/video/{DEVICE_ID}/2?t=token"
@@ -77,6 +78,7 @@ def make_hass(replies: dict[str, Any]) -> MagicMock:
     entry = MagicMock()
     entry.runtime_data.client = client
     entry.runtime_data.event_store = event_store
+    entry.runtime_data.video_store = VideoStore(MagicMock(), "entry", 0)
     entry.runtime_data.devices = [Device(device_id=DEVICE_ID, description="Back door")]
     hass = MagicMock()
     hass.data = {}
@@ -262,7 +264,7 @@ async def test_resolve_returns_the_proxy_url() -> None:
     assert media.url == f"/api/onlycat/video/{DEVICE_ID}/2"
     assert media.mime_type == "video/mp4"
     assert "token" not in media.url
-    assert hass.data[DATA_VIDEO_URLS][(DEVICE_ID, 2)] == VIDEO_URL
+    assert hass.data[DATA_VIDEO_URLS][(DEVICE_ID, 2)][0] == VIDEO_URL
 
 
 @pytest.mark.asyncio
