@@ -89,6 +89,33 @@ them. No video is downloaded before somebody plays it.
 - Like all local media, the files can be watched by every user of your Home Assistant, and backups can include them.
 - With Home Assistant Container, mount a folder to `/media`. Otherwise the files are lost when the container is updated.
 
+## Outdoor time card
+
+The card "OnlyCat Outdoor Time" shows how often and how long your cats were outside, per day, week, month or
+year, how often they were caught with prey, and how often there was human activity at the flap. Every cat with a name in the OnlyCat app that has used the flap gets its own section.
+
+```yaml
+type: custom:onlycat-outdoor-card
+period: week # day, week, month or year
+show_prey: true
+show_human: true
+```
+
+The card loads the events of the shown period and of the 14 days before, and keeps them. The first look at a year can
+therefore take some minutes if there are many events. The numbers grow meanwhile. Afterwards only new events are loaded.
+
+Only movements at which the chip of the cat was read count, so no strangers, hands or wind.
+
+A cat may also use a window or another door. The flap then sees, for example, two entries in a row. The card
+adds the missing exit and estimates its time from similar situations in which both ways are known: at the same
+time of the year and of the day, and for a similar time. So the estimates get better the longer the flap is used. Looks through the flap narrow it down. Such times are shown as "Estimated". Trips for which the cat
+never used the flap cannot be seen. After 48 hours without a sign of a cat, the time counts as "no data",
+unless the flap has seen it leave and come back.
+
+A refused cat often tries again. Tries with prey less than 30 minutes apart count as one catch, and
+human activity is counted in the same way. Corrections made
+in the OnlyCat app are used.
+
 ## Limitations
 
 Currently, the following features of the OnlyCat app are not yet included in the Home Assistant integration:

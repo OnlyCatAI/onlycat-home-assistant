@@ -121,6 +121,14 @@ def async_register_video_view(hass: HomeAssistant) -> None:
     hass.data[DATA_VIEW_REGISTERED] = True
 
 
+def waits_for_server(hass: HomeAssistant) -> bool:
+    """Return whether Home Assistant was started while OnlyCat is offline."""
+    return any(
+        entry.state is ConfigEntryState.SETUP_RETRY
+        for entry in hass.config_entries.async_entries(DOMAIN)
+    )
+
+
 def _find_device(
     hass: HomeAssistant, device_id: str
 ) -> tuple[OnlyCatConfigEntry, Device] | None:
@@ -461,13 +469,9 @@ async def websocket_videos(
         )
     )
     if found is None:
-        is_waiting = any(
-            entry.state is ConfigEntryState.SETUP_RETRY
-            for entry in hass.config_entries.async_entries(DOMAIN)
-        )
         connection.send_error(
             msg["id"],
-            ERR_OFFLINE if is_waiting else websocket_api.ERR_NOT_FOUND,
+            ERR_OFFLINE if waits_for_server(hass) else websocket_api.ERR_NOT_FOUND,
             "OnlyCat flap not found",
         )
         return
