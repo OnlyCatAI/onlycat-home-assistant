@@ -22,14 +22,26 @@ from .const import (
     CONF_IGNORE_FLAP_MOTION_RULES,
     CONF_IGNORE_MOTION_SENSOR_RULES,
     CONF_POLL_INTERVAL_HOURS,
+    CONF_VIDEO_STORAGE_MB,
     DOMAIN,
     LOGGER,
 )
+from .video_store import DEFAULT_LIMIT_MB
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
 _LOGGER = logging.getLogger(__name__)
+
+VIDEO_STORAGE_SELECTOR = selector.NumberSelector(
+    selector.NumberSelectorConfig(
+        min=0,
+        max=100_000,
+        step=1,
+        mode=selector.NumberSelectorMode.BOX,
+        unit_of_measurement="MB",
+    )
+)
 
 
 class OnlyCatFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
@@ -56,6 +68,7 @@ class OnlyCatFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                         CONF_IGNORE_MOTION_SENSOR_RULES
                     ],
                     "poll_interval_hours": user_input[CONF_POLL_INTERVAL_HOURS],
+                    "video_storage_mb": user_input[CONF_VIDEO_STORAGE_MB],
                     "enable_detailed_metrics": user_input.get(
                         CONF_ENABLE_DETAILED_METRICS, False
                     ),
@@ -73,6 +86,7 @@ class OnlyCatFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                     data=return_data,
                 )
 
+        stored_limit = (user_input or {}).get(CONF_VIDEO_STORAGE_MB, DEFAULT_LIMIT_MB)
         return self.async_show_form(
             step_id="user",
             data_schema=vol.Schema(
@@ -109,6 +123,9 @@ class OnlyCatFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                             step=0.25,
                         )
                     ),
+                    vol.Required(
+                        CONF_VIDEO_STORAGE_MB, default=stored_limit
+                    ): VIDEO_STORAGE_SELECTOR,
                     vol.Optional(
                         CONF_ENABLE_DETAILED_METRICS,
                         default=(user_input or {}).get(
@@ -181,6 +198,7 @@ class OnlyCatFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 CONF_IGNORE_MOTION_SENSOR_RULES
             ]
             settings["poll_interval_hours"] = user_input[CONF_POLL_INTERVAL_HOURS]
+            settings["video_storage_mb"] = user_input[CONF_VIDEO_STORAGE_MB]
             settings["enable_detailed_metrics"] = user_input.get(
                 CONF_ENABLE_DETAILED_METRICS, False
             )
@@ -193,6 +211,9 @@ class OnlyCatFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                     "settings": settings,
                 },
             )
+        stored_limit = (config_entry.data["settings"] if config_entry else {}).get(
+            CONF_VIDEO_STORAGE_MB, DEFAULT_LIMIT_MB
+        )
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=vol.Schema(
@@ -219,6 +240,9 @@ class OnlyCatFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                             step=0.25,
                         )
                     ),
+                    vol.Required(
+                        CONF_VIDEO_STORAGE_MB, default=stored_limit
+                    ): VIDEO_STORAGE_SELECTOR,
                     vol.Optional(
                         CONF_ENABLE_DETAILED_METRICS,
                         default=(user_input or {}).get(

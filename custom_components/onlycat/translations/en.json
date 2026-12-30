@@ -1,4 +1,14 @@
 {
+    "common": {
+        "media_clear": "Clear",
+        "media_suspicious": "Suspicious",
+        "media_contraband": "Contraband",
+        "media_human_activity": "Human activity",
+        "media_remote_unlock": "Remote unlock",
+        "media_unknown_animal": "Unknown animal",
+        "media_blocked": "Blocked",
+        "media_starred": "Starred"
+    },
     "config": {
         "step": {
             "user": {
@@ -8,7 +18,8 @@
                     "ignore_flap_motion_rules": "Ignore rules based on flap motion",
                     "ignore_motion_sensor_rules": "Ignore rules based on motion sensor",
                     "enable_detailed_metrics": "Enable detailed metrics (adds ~50 more attributes to error-sensor)",
-                    "poll_interval_hours": "Polling interval in hours for error and metric sensors (0.25 = 15 minutes)"
+                    "poll_interval_hours": "Polling interval in hours for error and metric sensors (0.25 = 15 minutes)",
+                    "video_storage_mb": "Maximum size of the videos kept in the media folder (0 = do not keep them)"
                 }
             },
             "reconfigure": {
@@ -17,7 +28,8 @@
                     "ignore_flap_motion_rules": "Ignore rules based on flap motion",
                     "ignore_motion_sensor_rules": "Ignore rules based on motion sensor",
                     "enable_detailed_metrics": "Enable detailed metrics (adds ~50 more attributes to error-sensor)",
-                    "poll_interval_hours": "Polling interval in hours for error and metric sensors (0.25 = 15 minutes)"
+                    "poll_interval_hours": "Polling interval in hours for error and metric sensors (0.25 = 15 minutes)",
+                    "video_storage_mb": "Maximum size of the videos kept in the media folder (0 = do not keep them)"
                 }
             },
             "reauth_confirm": {

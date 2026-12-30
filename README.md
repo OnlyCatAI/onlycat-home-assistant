@@ -14,7 +14,7 @@ HomeAssistant integration for [OnlyCat](https://www.onlycat.com/) flaps.
    * 🔐 Lock state
    * 👤 Human detection
    * ⚠️ Device errors
-   * 🎥 Last activity image, and event videos in the media browser
+   * 🎥 Last activity image, and event videos in the media browser and on dashboards
 * 🚪 Manage the active door policy manually or using automations
 * 📋 View and change door policy information via sensors and the `update_device_policy` service
 * 🔄 Control your flap remotely using reboot and remote unlock buttons
@@ -47,6 +47,47 @@ Common automation ideas enabled by this integration include:
 2. Search for "OnlyCat"
 3. Enter your configuration:
    * **API Key**: Enable Developer Mode in the OnlyCat app under Account, open API Keys, and create a key for Home Assistant.
+
+## Video card
+
+The integration comes with a dashboard card for the videos of the flap events. Edit a dashboard, select
+`Add card` and search for "OnlyCat Videos". The videos can be filtered by contraband, human activity,
+unknown animals, blocked visits and events starred in the OnlyCat app.
+
+All options are available in the visual editor:
+
+| Option      | Description                                                                                                                    | Default    |
+|-------------|--------------------------------------------------------------------------------------------------------------------------------|------------|
+| `title`     | Title of the card                                                                                                              | `Cat flap` |
+| `start`     | When the card opens: `click` (open a video only when it is clicked), `latest` (show the newest video) or `autoplay` (play it) | `latest`   |
+| `height`    | Height of the list in pixels                                                                                                   | `480`      |
+| `device_id` | The flap, if you have several                                                                                                  | first flap |
+
+```yaml
+type: custom:onlycat-video-card
+start: autoplay
+```
+
+At first the card knows the newest 1,000 events of a flap. It loads older ones while you scroll, and keeps them.
+A number like "12+" means that there can be more among the older events. Starred videos are all shown at once.
+The search in the media browser covers the events the card has loaded, and the starred ones.
+
+The "Blocked" filter looks at the 50 newest events, at all events with contraband or unknown animals, and at
+all videos that were listed in the card before.
+
+## Stored videos
+
+A video is downloaded from OnlyCat when it is played for the first time, and then kept in the media folder of
+Home Assistant. You find these files under `Media` > `My media` > `OnlyCat`, where an administrator can also delete
+them. No video is downloaded before somebody plays it.
+
+- Files that were not played for 30 days are deleted, except those of starred events.
+- All files together take 500 MB at most. If they need more, the ones that were not played for the longest time are
+  deleted, starred ones last.
+- You can change the size with `Reconfigure` in the menu of the integration. `0` switches the storage off
+  and deletes the stored files within a day.
+- Like all local media, the files can be watched by every user of your Home Assistant, and backups can include them.
+- With Home Assistant Container, mount a folder to `/media`. Otherwise the files are lost when the container is updated.
 
 ## Limitations
 
