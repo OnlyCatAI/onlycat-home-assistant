@@ -1,4 +1,4 @@
-import { loadClip } from "./onlycat-media.js";
+import { LOADING_STYLE, loadClip, loadingDots } from "./onlycat-media.js";
 
 /** OnlyCat controls. All display data comes from the existing HA state. */
 const TEXTS = {
@@ -51,7 +51,7 @@ const DEFAULTS = {
   autoplay: false,
 };
 
-const STYLE = `
+const STYLE = LOADING_STYLE + `
   ha-card { padding: 16px; }
   h2 { margin: 0 0 12px; font-size: 1.3em; font-weight: 500; }
   section { display: grid; gap: 12px; min-width: 0; }
@@ -81,7 +81,7 @@ const STYLE = `
   .viewer button { justify-content: center; background: transparent; color: white;
     border: none; border-radius: 0; }
   .viewer button:focus-visible { outline: 2px solid white; outline-offset: -3px; }
-  .viewer ha-icon, .viewer span, .viewer time { background: rgba(0,0,0,.65);
+  .viewer ha-icon, .viewer button > span, .viewer time { background: rgba(0,0,0,.65);
     border-radius: 22px; padding: 8px 12px; }
   .viewer ha-icon { padding: 10px; }
   .viewer time { position: absolute; bottom: 8px; left: 8px; font-size: .85em; padding: 4px 9px; }
@@ -181,7 +181,7 @@ class LatestClip {
     this.request = new AbortController();
     const { signal } = this.request;
     this.play.disabled = true;
-    this.play.replaceChildren(element("span", "", this.texts.loading));
+    this.play.replaceWith(loadingDots(this.texts.loading, true));
     try {
       const id = `media-source://onlycat/${this.device}/latest`;
       const blob = await loadClip(this.hass, id, signal);
