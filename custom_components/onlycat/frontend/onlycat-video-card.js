@@ -1,3 +1,5 @@
+import { loadClip } from "./onlycat-media.js";
+
 /**
  * OnlyCat video card: the latest flap videos, with filters.
  *
@@ -595,15 +597,7 @@ class OnlyCatVideoCard extends HTMLElement {
     this._dots.setAttribute("aria-label", this._texts.loading);
     this._dots.hidden = false;
     try {
-      const media = await this._hass.callWS({
-        type: "media_source/resolve_media",
-        media_content_id: video.id,
-      });
-      // The gateway ignores range requests, which seeking and iOS need. The
-      // clips are small, so load them completely.
-      const response = await fetch(this._hass.hassUrl(media.url));
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const blob = await response.blob();
+      const blob = await loadClip(this._hass, video.id);
       if (playId !== this._playId) return false;
       this._busy = false;
       this._dots.hidden = true;
