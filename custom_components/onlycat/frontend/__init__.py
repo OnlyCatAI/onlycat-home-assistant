@@ -1,4 +1,4 @@
-"""Dashboard card of the OnlyCat integration."""
+"""Dashboard cards of the OnlyCat integration."""
 
 from __future__ import annotations
 
@@ -14,13 +14,15 @@ from custom_components.onlycat.const import DOMAIN
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
-CARD_FILE = "onlycat-video-card.js"
-CARD_URL = f"/{DOMAIN}/{CARD_FILE}"
+CARD_FILES = (
+    "onlycat-video-card.js",
+    "onlycat-control-card.js",
+)
 DATA_CARD_REGISTERED = f"{DOMAIN}_card_registered"
 
 
-async def async_register_card(hass: HomeAssistant) -> None:
-    """Serve the video card and load it in the frontend, once for all entries."""
+async def async_register_cards(hass: HomeAssistant) -> None:
+    """Serve the cards and load them in the frontend, once for all entries."""
     if hass.data.get(DATA_CARD_REGISTERED):
         return
     hass.data[DATA_CARD_REGISTERED] = True
@@ -28,9 +30,13 @@ async def async_register_card(hass: HomeAssistant) -> None:
     await hass.http.async_register_static_paths(
         [
             StaticPathConfig(
-                CARD_URL, str(Path(__file__).parent / CARD_FILE), cache_headers=False
+                f"/{DOMAIN}/{file}",
+                str(Path(__file__).parent / file),
+                cache_headers=False,
             )
+            for file in (*CARD_FILES, "onlycat-media.js")
         ]
     )
-    # The version makes browsers load the card anew after an update
-    add_extra_js_url(hass, f"{CARD_URL}?v={integration.version}")
+    # The version makes browsers load the cards anew after an update
+    for file in CARD_FILES:
+        add_extra_js_url(hass, f"/{DOMAIN}/{file}?v={integration.version}")

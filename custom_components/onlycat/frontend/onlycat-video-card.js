@@ -1,3 +1,5 @@
+import { LOADING_STYLE, loadClip, loadingDots } from "./onlycat-media.js";
+
 /**
  * OnlyCat video card: the latest flap videos, with filters.
  *
@@ -87,7 +89,7 @@ const SEPARATOR = " · ";
 const RETRY_MS = 5000;
 const MAX_RETRY_MS = 60000;
 
-const STYLE = `
+const STYLE = LOADING_STYLE + `
   ha-card { padding: 16px; }
   h2 { margin: 0 0 12px; font-size: 1.3em; font-weight: 500; }
   .filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
@@ -123,25 +125,7 @@ const STYLE = `
     margin-bottom: 12px; border-radius: 8px; --mdc-icon-size: 22px;
     background: var(--secondary-background-color); }
   .notice[hidden] { display: none; }
-  .dots { display: flex; justify-content: center; align-items: center; gap: 8px;
-    padding: 20px 0; }
-  .dots span { width: 10px; height: 10px; border-radius: 50%;
-    background: var(--primary-color); animation: dot 1.2s ease-in-out infinite; }
-  .dots span:nth-child(2) { animation-delay: 0.15s; }
-  .dots span:nth-child(3) { animation-delay: 0.3s; }
-  .dots span:nth-child(4) { animation-delay: 0.45s; }
   .grid > .dots { grid-column: 1 / -1; }
-  .stage .dots { position: absolute; inset: 0; margin: auto; width: 104px;
-    height: 44px; padding: 0; border-radius: 22px; background: rgba(0, 0, 0, 0.55); }
-  .stage .dots span { background: #fff; }
-  .dots[hidden] { display: none; }
-  @keyframes dot {
-    0%, 60%, 100% { transform: none; opacity: 0.35; }
-    30% { transform: translateY(-7px); opacity: 1; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    @keyframes dot { 0%, 60%, 100% { opacity: 0.35; } 30% { opacity: 1; } }
-  }
 `;
 
 function element(tag, className, text) {
@@ -149,15 +133,6 @@ function element(tag, className, text) {
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
-}
-
-/** Return the animated dots that are shown while something loads. */
-function loadingDots(label) {
-  const dots = element("div", "dots");
-  dots.setAttribute("role", "status");
-  dots.setAttribute("aria-label", label);
-  dots.append(...Array.from({ length: 4 }, () => element("span")));
-  return dots;
 }
 
 function parseVideo(child) {
@@ -436,7 +411,7 @@ class OnlyCatVideoCard extends HTMLElement {
     this._playButton.append(playIcon);
     this._playButton.hidden = true;
     this._playButton.addEventListener("click", () => this._play(this._current));
-    this._dots = loadingDots("");
+    this._dots = loadingDots("", true);
     this._dots.hidden = true;
     stage.append(this._player, this._playButton, this._dots);
     this._status = element("span");
@@ -595,15 +570,7 @@ class OnlyCatVideoCard extends HTMLElement {
     this._dots.setAttribute("aria-label", this._texts.loading);
     this._dots.hidden = false;
     try {
-      const media = await this._hass.callWS({
-        type: "media_source/resolve_media",
-        media_content_id: video.id,
-      });
-      // The gateway ignores range requests, which seeking and iOS need. The
-      // clips are small, so load them completely.
-      const response = await fetch(this._hass.hassUrl(media.url));
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const blob = await response.blob();
+      const blob = await loadClip(this._hass, video.id);
       if (playId !== this._playId) return false;
       this._busy = false;
       this._dots.hidden = true;

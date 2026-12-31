@@ -89,6 +89,50 @@ them. No video is downloaded before somebody plays it.
 - Like all local media, the files can be watched by every user of your Home Assistant, and backups can include them.
 - With Home Assistant Container, mount a folder to `/media`. Otherwise the files are lost when the container is updated.
 
+## Control card
+
+Search for **OnlyCat Control** when adding a dashboard card. It shows all flaps
+by default. Select individual devices in the editor to choose their order.
+The card uses Home Assistant device names, including any names you have set.
+
+Open the current transit policy to see the policies saved for that flap in the
+OnlyCat app. Choosing another policy applies it immediately. For a read-only
+card, turn off policy selection and leave unlocking disabled.
+
+```yaml
+type: custom:onlycat-control-card
+show_video: true
+show_unlock: true
+confirm_unlock: true
+```
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `title` | Cat flaps | Card heading |
+| `devices` | All | Ordered list of Home Assistant device IDs |
+| `show_policy` | true | Show the policy selector |
+| `show_lock` | true | Show the reported lock state |
+| `show_connectivity` | true | Show the connection status |
+| `show_unlock` | false | Show the unlock button |
+| `confirm_unlock` | true | Ask before pressing the unlock button |
+| `compact` | false | Reduce spacing and hide the door icon |
+| `show_video` | false | Show the latest playable video above the controls |
+| `show_preview` | true | Use the last activity image as the preview |
+| `show_time` | true | Show the last activity time on the preview |
+| `autoplay` | false | Load and play muted clips as they become visible |
+| `video_height` | Automatic | Optional height in pixels (100 to 1000) |
+
+Controls require the connectivity sensor to report online. The lock sensor
+does not verify that the flap is physically closed. Unlocking uses the existing
+unlock button and does not request a subsequent lock. The card reads existing
+Home Assistant states.
+
+With video enabled, the preview uses the existing image entity. Home Assistant
+may fetch an uncached image. Clips load only on demand unless autoplay is enabled.
+Playback uses the media source and the same cache as the video card. If the
+newest event is still recording, the last playable clip may be older than the
+activity shown in the preview.
+
 ## Limitations
 
 Currently, the following features of the OnlyCat app are not yet included in the Home Assistant integration:

@@ -28,7 +28,7 @@ from .coordinator import OnlyCatDataUpdateCoordinator
 from .data.__init__ import OnlyCatConfigEntry, OnlyCatData
 from .data.device import Device
 from .data.event_store import EventStore, event_archive
-from .frontend import async_register_card
+from .frontend import async_register_cards
 from .media_source import async_register_video_view
 from .services import async_setup_services
 from .video_store import (
@@ -150,7 +150,7 @@ async def async_setup_entry(
     entry.runtime_data.client.add_event_listener("userUpdate", refresh_subscriptions)
     await async_setup_services(hass, entry)
     async_register_video_view(hass)
-    await async_register_card(hass)
+    await async_register_cards(hass)
     _remove_camera_entities(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     for device in entry.runtime_data.devices:
